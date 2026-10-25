@@ -29,6 +29,7 @@ export const KEY_PREFIX = {
   artist: "ARTIST#",
   artistAlias: "ARTISTALIAS#",
   identity: "IDENTITY#",
+  handle: "HANDLE#",
 } as const;
 
 export const GSI1 = "GSI1" as const;
@@ -75,6 +76,14 @@ export const pendingInvitePk = (emailSha256: string) =>
 /** Maps a Cognito sub to our own ULID user id (§3.2). */
 export const identityPk = (sub: CognitoSub) =>
   `${KEY_PREFIX.identity}${sub}`;
+
+/**
+ * One item per handle in use, so uniqueness is a conditional put rather than a
+ * scan (§3.2). The handle is already normalised: the builder does not lower-case
+ * or trim, because a key builder that quietly changes its input is how two
+ * spellings of one handle end up as two claims.
+ */
+export const handlePk = (handle: string) => `${KEY_PREFIX.handle}${handle}`;
 
 /** Normalised-name alias that resolves to a canonical artist (§6.6). */
 export const artistAliasPk = (slug: string) =>

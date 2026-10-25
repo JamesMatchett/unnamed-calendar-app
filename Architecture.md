@@ -191,6 +191,16 @@ Two things to get right at the very start, both effectively unfixable later:
   call. It also makes account linking free: two `sub`s pointing at one ULID is just two
   mapping items.
 - Never key anything on the email address — people change them, and Apple relays them.
+- **The chosen display name and `&handle` live on the `PROFILE` item, not the phone**
+  (decision 44, 25 October 2026), read and written through `GET`/`PUT /v1/me/profile`, so a
+  reinstall or a second phone finds them. Handle uniqueness is a `HANDLE#{handle}` claim item
+  written with a conditional put (free, or already this user's), never an index on the
+  profile: an index is eventually consistent, so two people claiming one handle in the same
+  second would both read it as free. Two conditional writes rather than a transaction, for
+  the reason identity minting gives: the engine the tests run on cannot execute
+  `TransactWriteItems`, and both partial states are recoverable. The profile is the truth and
+  the claim is the lock: a claim whose holder's profile no longer names that handle is stale
+  and is taken over by the next claimant. A taken handle is a 409.
 
 **Configuration that matters**
 
@@ -1693,6 +1703,7 @@ assumption, and an amendment from a mistake.
 | 41 | The ULID is minted lazily in Pre Token Generation, not in Post Confirmation | §3.2 |
 | 42 | Cognito on Lite; revisit against self-hosted auth at 50,000 MAU (~$220/month), or sooner if a feature plan forces an upgrade | §13 |
 | 43 | A resource's existence is gated on declared intent, never on whether a credential is present; identifiers come from SSM under a `public` prefix the CI plan role may read | §3.2, §3.6 |
+| 44 | Display name and handle are account-held on the profile item; handle uniqueness is a conditional put on a `HANDLE#{handle}` claim, 409 when taken | §3.2 |
 
 ---
 

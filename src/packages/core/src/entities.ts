@@ -37,6 +37,7 @@ export interface BaseItem {
 export type EntityType =
   | "user"
   | "identity"
+  | "handle"
   | "calendar"
   | "membership"
   | "event"
@@ -59,6 +60,12 @@ export interface UserProfileItem extends BaseItem {
   readonly entityType: "user";
   readonly userId: UserId;
   readonly displayName: string;
+  /**
+   * The `&handle`, normalised (handles.ts), chosen by the person rather than
+   * by a provider. Absent until they choose one; the HandleClaimItem for it is
+   * what makes it unique (§3.2).
+   */
+  readonly handle?: string;
   readonly avatarUrl?: string;
   readonly tz: TimeZoneId;
   readonly locale: string;
@@ -75,6 +82,21 @@ export interface IdentityItem extends BaseItem {
   readonly userId: UserId;
   readonly provider: "apple" | "google";
   readonly linkedAt: Instant;
+}
+
+/**
+ * Who holds a handle. `PK = HANDLE#{handle}, SK = META`.
+ *
+ * Written with a condition so two people cannot claim one handle, and read back
+ * by nothing: the profile carries the handle too, and this item exists only to
+ * make the claim atomic. When the two disagree the profile is the truth and the
+ * claim is stale, which the profile handler repairs (§3.2).
+ */
+export interface HandleClaimItem extends BaseItem {
+  readonly entityType: "handle";
+  readonly handle: string;
+  readonly userId: UserId;
+  readonly claimedAt: Instant;
 }
 
 // --- calendars and membership ---------------------------------------------

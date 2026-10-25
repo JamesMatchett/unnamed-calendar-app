@@ -159,3 +159,36 @@ export interface Me {
 
 export const me = (idToken: string): Promise<ApiResult<Me>> =>
   request<Me>("/v1/me", idToken);
+
+export interface Profile {
+  userId: string;
+  /** What they chose, or what the provider called them, or null. */
+  displayName: string | null;
+  /** Null until they have chosen one, which is what tells onboarding to ask. */
+  handle: string | null;
+  createdAt: string | null;
+}
+
+/**
+ * The name and handle the account holds (§3.2).
+ *
+ * A 404 is the ordinary first-run answer: the trigger has made a profile with
+ * no handle, or none at all. Anything with a handle in it means this person
+ * has been through onboarding on some phone, and this one need not ask.
+ */
+export const profile = (idToken: string): Promise<ApiResult<{ profile: Profile }>> =>
+  request<{ profile: Profile }>("/v1/me/profile", idToken);
+
+/**
+ * Claim a name and handle, now, while somebody is watching the screen.
+ *
+ * The same request the mutation queue sends later when this one cannot get
+ * through. Made directly from onboarding because a 409 is an answer the person
+ * needs on the field in front of them, and by the time the queue drains the
+ * field is gone.
+ */
+export const saveProfile = (
+  idToken: string,
+  body: { displayName: string; handle: string },
+): Promise<ApiResult<{ profile: Profile }>> =>
+  call<{ profile: Profile }>({ method: "PUT", path: "/v1/me/profile", body, token: idToken });

@@ -64,6 +64,16 @@ and `terraform.tfvars`, the repository variables and GitHub Environments.
   `@calder/core` (`layoutDay`) because the web day/week view will need the same one, and that
   is where the tests are.
 
+- **Profile on the account (25 Oct 2026)** — `GET`/`PUT /v1/me/profile` hold the chosen
+  display name and `&handle` on the `USER#{uid}` `PROFILE` item, with a `HANDLE#{handle}`
+  claim item written under a condition so two people cannot hold one handle (409 when
+  taken; re-claiming your own is fine; changing handle releases the old one; a claim with
+  no profile behind it, or one whose holder has moved on, is repaired on the next claim).
+  The app claims from the Identity step directly so a 409 lands on the field, falls back
+  to the mutation queue when the server cannot be reached, and `signIn` restores the pair
+  from the server so a reinstall skips the name step. The trigger still writes the
+  provider's name as `name`; the handler reads `displayName` first and falls back to it.
+
 - **Friends prototype** — search (handle / name / email), "Add friend" on suggestions, and a
   Manage friends screen with incoming, outgoing and accepted. Local only: a `directory` table
   stands in for the discovery API, and only the current user's `friends` rows exist. Shapes

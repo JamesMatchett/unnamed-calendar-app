@@ -169,6 +169,20 @@ the ULID in the token and keeps it in `meta`, so what this phone writes and what
 the server echoes back are the same person. `CURRENT_USER_ID` and `OWN_PLANS_ID`
 in `seed.ts` are live `export let` bindings for exactly this reason.
 
+**The name and handle are held by the account, not the phone.** Right after
+adopting the id, `signIn` asks `GET /v1/me/profile`. When the answer carries a
+handle, this person has been through onboarding on some phone: the directory
+row is written from it (`setIdentity(..., "server")`) and the name step is
+skipped, on a fresh install exactly as after a sign-out. No handle, or no
+answer, and the next screen asks, which is the only state there was before.
+
+The Identity step claims the pair with `PUT /v1/me/profile` while the person
+is still looking at the field. A 409 means the handle is somebody else's and
+is shown as the usual "is taken" hint; the local `handleAvailable` check still
+runs first, but it only knows about people this phone has met. Offline, a
+timeout or a 5xx falls back to writing locally and queueing the same PUT (see
+Sync), so onboarding never needs the server to finish.
+
 ## Sync
 
 `LOCAL_ONLY` in `src/config.ts` is `false`: writes go to the server.
@@ -197,6 +211,14 @@ Three things worth knowing when something looks stuck:
   server, so a write against one is a 404 and is dropped. The one calendar that
   is both seeded and real, "My own plans", gets a per-install ULID and is queued
   like any other create; an install from before that is re-keyed on open.
+- **The profile rides the same queue.** A name or handle chosen while the
+  server could not be reached, or changed later on the Profile screen, queues
+  one `PUT /v1/me/profile` under the fixed mutation id `profile` with an empty
+  `calendar_id`, so several edits before the phone is online collapse into
+  one request carrying the latest pair. A 409 from that queued write is
+  dropped like any other 4xx and only logged: by then the field it belongs on
+  is gone, so the handle stays locally while the server holds none. Known gap;
+  the Profile screen should read the refusal back.
 
 ## Which environment a build talks to
 
