@@ -17,30 +17,47 @@ the list can be re-checked instead of trusted.
 "Real users" is read as a handful of invited people on iPhones, through TestFlight, signing
 in with Apple. Going wider than that (Android, strangers, the store) adds group 5.
 
+**Re-checked from the Mac on 30 November 2026** (the first audit could not reach GitHub, DNS
+or AWS). What changed: group 0 is mostly done or was never true, and a new blocker went to
+the top of group 1: the domain does not resolve.
+
 ### 0. Make the tree, GitHub and dev agree
 
-- [ ] **Push `main`.** By this clone's own record eight commits have never left the laptop:
-  `origin/main` is `33583a5` and the last fetch was 5 September. That is everything from
-  the calendar slice onwards: the change log, the event, RSVP and member routes, client
-  sync, past calendars, both sign-in fixes. `git fetch && git status` first, in case they
-  went up some other way.
-- [ ] **Merge or drop `claude/nice-kare-4af86f`** (`f3ef813`, one commit ahead of `main`, a
-  fast-forward). It is `GET`/`PUT /v1/me/profile`: the name and `&handle` held on the
-  account, with a `HANDLE#` claim so two people cannot take one handle. Without it a
-  reinstall or a second phone asks who you are again. It adds two routes, so it needs an
-  apply. Its worktree under `.claude/worktrees/` is stale (`git worktree prune`).
-- [ ] **Confirm what dev is running.** `curl -s https://api.dev.calandder.com/v1/health`
-  and compare `commit` with `git rev-parse --short HEAD`. CI applies on a push to `main`,
-  so if those eight commits were never pushed, dev has them only if a laptop applied them.
-- [ ] **`npm run verify` on the Mac** at the commit that is going out. The six pure-JS
-  checks pass from Linux today; the builds, both test suites and the typecheck cannot run
-  there.
+- [x] **`main` is on GitHub up to `035e1f0`.** The "eight unpushed commits" in the first
+  audit was a stale `origin/main` ref: this clone's sandboxed shell cannot fetch over SSH,
+  so the ref stayed at 5 September while `gh api` shows GitHub's `main` at `035e1f0` and a
+  green `terraform apply` run on that push (25 October). Trust `gh`, not `origin/main`,
+  from a shell that cannot fetch.
+- [ ] **Push `b66a509`** (the first audit) and whatever carries this file. It is the only
+  commit on local `main` that GitHub does not have.
+- [ ] **Merge `claude/nice-kare-4af86f`** (`f3ef813` plus a merge of `main`; merging it into
+  `main` is a fast-forward). It is `GET`/`PUT /v1/me/profile`: the name and `&handle` held
+  on the account, with a `HANDLE#` claim so two people cannot take one handle. Without it a
+  reinstall or a second phone asks who you are again. It adds two routes, so it needs the
+  apply that a push to `main` triggers. `npm run verify` passed on the Mac at `f3ef813`.
+- [x] **What dev is running: `035e1f0`**, by CI's record (apply run 40220194889, 25 October,
+  success). So dev has calendars, events, RSVPs, members and the change feed, and NOT the
+  profile routes. `curl .../v1/health` could not confirm it because of the DNS item below.
 - [ ] **One real round trip on a phone.** `ce0b624` says "not yet verified on a device:
   sign-in through the system sheet and the round trip to dev". Later commits show a dev
-  client running, but nothing records that round trip passing.
+  client running, but nothing records that round trip passing. Cannot be done until DNS
+  answers again.
+- [ ] **Delete the stale worktree** under `.claude/worktrees/` once the branch is merged
+  (`git worktree prune`).
 
 ### 1. Blockers: without these nobody can test what the app is for
 
+- [ ] **calandder.com does not resolve, anywhere.** The registrar delegates it to four
+  `awsdns` servers (`whois calandder.com`), and all four answer `REFUSED` for the zone
+  (`dig NS calandder.com @ns-1230.awsdns-25.org`), so public resolvers return `SERVFAIL`.
+  That is the signature of a Route 53 hosted zone that was deleted and recreated, or
+  replaced by Terraform, with a different name-server set while the registrar kept the old
+  one. Until it is fixed there is no `api.dev`, no `auth.dev` (the sign-in sheet cannot
+  load Cognito), and no site. Fix: in the root account, `aws route53 list-hosted-zones`,
+  take the zone's current four name servers, and set them on the registered domain
+  (`aws route53domains update-domain-nameservers`, us-east-1). Then check the `dev`
+  subzone's NS records in the apex zone match the dev account's zone. Not done here: the
+  `calder-dev` SSO token has expired and the apex zone is in the root account anyway.
 - [ ] **Invites and joining never leave the phone.** `inviteUser`, `rotateInviteLink`,
   `joinByToken`, `answerInvite` and `answerJoinRequest` in `repo.ts` write SQLite and queue
   nothing, and `modules/api/main.tf` has no invite or join route. Every tester is alone in
@@ -101,6 +118,11 @@ you are both free"), so hiding them means changing the tour as well.
 - [ ] **A dropped write is silent.** A 4xx removes the queued row and logs only under
   `__DEV__` (`sync.ts`), so in a release build a tester's edit reverts on the next pull
   with no word said. At least show the last drop in Settings > Account.
+- [ ] **A handle refused after the fact is silent.** When onboarding ran offline the
+  profile `PUT` goes through the queue; a 409 on that queued write is dropped like any
+  other 4xx, so the phone keeps a handle the server gave somebody else. Read the refusal
+  back on the Profile screen, or pull the server's profile after a profile 409 (`sync.ts`,
+  README "Sync").
 - [ ] **A dead session.** Sync records "session rejected; sign in again" in its status.
   Check that reaches the person somewhere other than a Settings row.
 - [ ] **No alarms at all.** Nothing watches the change-log failures queue (which should be
@@ -154,18 +176,21 @@ two real accounts, because until invites are on the API it cannot be.
 
 ### Housekeeping, not blocking
 
-- Six Dependabot PRs were open on 5 September, superseded by the SHA pins, and the
-  Terraform updater was red. State unknown: GitHub was not reachable from the session that
-  wrote this.
+- Two Dependabot PRs (#14 `configure-aws-credentials` 6.3.0, #15 `setup-node` 7.1.0) are
+  open and green. Merge or close; the workflows pin SHAs, so each is a one-line bump.
 - `range_key is deprecated` on the table. Deferred on purpose; the key schema is a one-way
   door (trap 1).
 - Local branches that have all been merged: `Demo-app-build`, `Init-commit`,
   `access-patterns`, `compute-slice`, `expo-alignment`.
 
-### Not checked, because the session that wrote this could not
+### Checked on 30 November, from the Mac
 
-The commit dev is running, the state of GitHub, and whether calandder.com serves anything.
-All three are one command each from the Mac.
+- GitHub: `main` is `035e1f0`; two Dependabot PRs (#14, #15) are open and green; no PR is
+  open for the profile branch, which is not on GitHub at all.
+- Dev: last applied by CI at `035e1f0` on 25 October. The API could not be curled because
+  the domain does not resolve (group 1).
+- AWS: the `calder-dev` SSO token has expired (`aws sso login --profile calder-dev`), so
+  Route 53 and the table were not inspected.
 
 ---
 
