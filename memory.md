@@ -1,10 +1,171 @@
 # Cal&der — working memory
 
-Last updated: 2026-10-25
+Last updated: 2026-11-30
 
 Carry-over state for future sessions: where the project actually is, the conventions in use,
 and the traps that cost real thought to find. Read [context.md](context.md) first for what the
 project *is*.
+
+---
+
+## Before real users
+
+Audited 30 November 2026 against the code rather than against this file. `[ ]` is open,
+`[x]` is done; tick them here. Each item names the file or command that shows its state, so
+the list can be re-checked instead of trusted.
+
+"Real users" is read as a handful of invited people on iPhones, through TestFlight, signing
+in with Apple. Going wider than that (Android, strangers, the store) adds group 5.
+
+### 0. Make the tree, GitHub and dev agree
+
+- [ ] **Push `main`.** By this clone's own record eight commits have never left the laptop:
+  `origin/main` is `33583a5` and the last fetch was 5 September. That is everything from
+  the calendar slice onwards: the change log, the event, RSVP and member routes, client
+  sync, past calendars, both sign-in fixes. `git fetch && git status` first, in case they
+  went up some other way.
+- [ ] **Merge or drop `claude/nice-kare-4af86f`** (`f3ef813`, one commit ahead of `main`, a
+  fast-forward). It is `GET`/`PUT /v1/me/profile`: the name and `&handle` held on the
+  account, with a `HANDLE#` claim so two people cannot take one handle. Without it a
+  reinstall or a second phone asks who you are again. It adds two routes, so it needs an
+  apply. Its worktree under `.claude/worktrees/` is stale (`git worktree prune`).
+- [ ] **Confirm what dev is running.** `curl -s https://api.dev.calandder.com/v1/health`
+  and compare `commit` with `git rev-parse --short HEAD`. CI applies on a push to `main`,
+  so if those eight commits were never pushed, dev has them only if a laptop applied them.
+- [ ] **`npm run verify` on the Mac** at the commit that is going out. The six pure-JS
+  checks pass from Linux today; the builds, both test suites and the typecheck cannot run
+  there.
+- [ ] **One real round trip on a phone.** `ce0b624` says "not yet verified on a device:
+  sign-in through the system sheet and the round trip to dev". Later commits show a dev
+  client running, but nothing records that round trip passing.
+
+### 1. Blockers: without these nobody can test what the app is for
+
+- [ ] **Invites and joining never leave the phone.** `inviteUser`, `rotateInviteLink`,
+  `joinByToken`, `answerInvite` and `answerJoinRequest` in `repo.ts` write SQLite and queue
+  nothing, and `modules/api/main.tf` has no invite or join route. Every tester is alone in
+  calendars only they can see. Designed in §7.1; access patterns 12, 15 and 16 are already
+  proved in `access-patterns.test.mjs`. The largest piece of work on this list.
+- [ ] **An invite link has nowhere to land.** `site/` has `get/` and `add/` but no `join/`,
+  while the association file and the Android intent filters both claim `/join/*`. Build
+  the preview page (`noindex`, trap 8) and **host the site**: nothing in Terraform serves
+  it, and the apex zone is in the root account, not dev. The association file must be
+  served as JSON, over HTTPS, with no redirect.
+- [ ] **The TestFlight link is `REPLACE_ME`** in `site/get/index.html:48` and
+  `site/add/index.html:67`.
+- [ ] **A build people can install.** Nothing is set up: no EAS project id in `app.json`,
+  no App Store Connect record noted anywhere. Either EAS (`eas init`, `eas build -p ios
+  --profile preview`, `eas submit`) or an Xcode archive of the generated `ios/`. Internal
+  testers need no review but must be App Store Connect users; external testers go through
+  Beta App Review first. `preview` points at dev; `production` points at prod, which does
+  not exist.
+- [ ] **Decide where real people's data lives.** The only environment is dev, and dev is
+  built to be cheap to be wrong in: `deletion_protection = false`, `test_client_enabled =
+  true`, `exp://` callback URLs, and state the CI plan role can read with the Apple key in
+  it (§3.2 says not to carry that into prod). Either run the alpha on dev and tell testers
+  it may be wiped, or stand up the prod account first (bootstrap, account id, GitHub
+  Environment, the Apple Services ID's return URL, the SSM parameters, one apply with the
+  `.p8`). A user pool cannot move between accounts, so people who sign in on dev start
+  again on prod. Fine for friends who have been told; not for anyone who cannot be phoned.
+- [ ] **Deleting a profile does not reach the server.** `deleteMyProfile` wipes the phone.
+  There is no `DELETE /v1/me`, so the Cognito user, the `USER#` items, the memberships and
+  the events all stay. Wrong answer to "delete my data" once the data is somebody else's,
+  and the App Store requires in-app account deletion wherever accounts are created. §8.5
+  has the design.
+- [ ] **A privacy notice.** The app will hold real names, Apple relay addresses and where
+  people say they will be. `site/` has no such page, and App Store Connect asks for the
+  URL. Not legal advice: check what UK GDPR asks of whoever runs this.
+
+### 2. Features drawn in the app that never leave the phone
+
+A tester uses one, it works on their screen, and nobody else ever sees it, which reads as
+the app being broken rather than unfinished. For each: put it on the API, or hide it in the
+alpha build. `apply.ts` understands calendar, membership, event and rsvp and nothing else.
+The onboarding tour advertises two of these by name ("Pick a date together", "Find a time
+you are both free"), so hiding them means changing the tour as well.
+
+- [ ] Suggestions: `resolveSuggestion`, and no route creates one either
+- [ ] Picking a date together: `startPoll`, `proposeSlot`, `removeSlot`, `setSlotVote`, `chooseSlot`
+- [ ] Availability: `setMyAvailability`
+- [ ] Inviting someone to one event: `sendEventInvite`, `answerEventInvite`
+- [ ] Promoting and demoting: `setMemberRole`
+- [ ] Friends, search and the QR scan: `sendFriendRequest` and its siblings, with the local
+  `directory` table standing in for discovery
+- [ ] Activity and People: the `notifications` table is seeded locally and no server writes it
+
+### 3. So that a tester's problem reaches you
+
+- [ ] **Crash reports go nowhere.** `reportError` in `src/lib/feedback.ts` is
+  `console.error`, "which in a TestFlight build is nowhere". One line once there is a
+  Sentry DSN.
+- [ ] **A dropped write is silent.** A 4xx removes the queued row and logs only under
+  `__DEV__` (`sync.ts`), so in a release build a tester's edit reverts on the next pull
+  with no word said. At least show the last drop in Settings > Account.
+- [ ] **A dead session.** Sync records "session rejected; sign in again" in its status.
+  Check that reaches the person somewhere other than a Settings row.
+- [ ] **No alarms at all.** Nothing watches the change-log failures queue (which should be
+  empty, and means a client will not converge if it is not), API 5xx, Lambda errors, or the
+  bill. Decision 42's $220 threshold has nothing to trip it.
+- [ ] **`expo-updates` is not installed**, so every fix is a new TestFlight build and a
+  wait.
+
+### 4. Before anyone you do not know
+
+- [ ] **Calendar bodies are not validated.** `PUT` and `PATCH /v1/calendars/{id}` cast the
+  parsed JSON straight to the type (`index.ts`, the two `as unknown as` lines). Events
+  check title and time only. Types, lengths and enum values on every write route.
+- [ ] **The 410 cannot be acted on.** `changes.ts` returns an empty `snapshotUrl` and the
+  client can only report it. Takes ninety days offline to reach. Accept it for the alpha
+  in writing, or build the snapshot (§5.2).
+- [ ] **Nothing pushes.** Other people's changes arrive on open, on return to the app,
+  after a local write and on pull to refresh. Reminders are local. Decide whether that is
+  the alpha.
+- [ ] **The dev test client.** `terraform.tfvars` says to delete it once federation is
+  wired up, and it is. Keep it on purpose (it is how to test without an Apple ID) or
+  remove it.
+- [ ] **`LOCAL_ONLY` is a hardcoded `false`.** The decision was to derive it from
+  `CALDER_ENV` in `app.config.ts`, beside the API URL. Matters the day there is a prod
+  build that should not sync yet.
+
+### 5. Only if the test goes wider than friends on iPhones
+
+- [ ] **Google sign-in.** Off. Android offers Google and email and neither is configured,
+  so an Android tester cannot get in at all. Three steps: the client id at
+  `/calder/dev/public/auth/google/client_id`, `google_enabled = true`, one apply with
+  `TF_VAR_google_client_secret`. No app change.
+- [ ] **Android has never been run**, and the onboarding overlay does not swallow the
+  hardware back button the way the Modal it replaced did (`Onboarding.tsx`).
+- [ ] **`auth.calandder.com`** as the Cognito domain in prod, so the sign-in sheet does not
+  say amazoncognito.com. Needs a us-east-1 certificate and an A record on the parent.
+- [ ] **Staging and prod accounts**, as under Infrastructure and CI below.
+
+### 6. The two-person run, before inviting anybody
+
+Two Apple IDs, two phones, one of them a fresh install. None of this has been done with
+two real accounts, because until invites are on the API it cannot be.
+
+- [ ] A makes a calendar, B joins by link, both see the same events
+- [ ] A edits an event while B edits it offline; B comes back and loses cleanly (409, §5.4)
+- [ ] RSVPs from both show on both
+- [ ] B leaves; the calendar goes from B's list and B's name stays on B's events
+- [ ] A deletes the calendar; it goes from both
+- [ ] B reinstalls and signs in: same name, same handle, same calendars
+- [ ] Sign out on a shared phone, sign in as the other person: nothing of the first is left
+
+### Housekeeping, not blocking
+
+- Six Dependabot PRs were open on 5 September, superseded by the SHA pins, and the
+  Terraform updater was red. State unknown: GitHub was not reachable from the session that
+  wrote this.
+- `range_key is deprecated` on the table. Deferred on purpose; the key schema is a one-way
+  door (trap 1).
+- Local branches that have all been merged: `Demo-app-build`, `Init-commit`,
+  `access-patterns`, `compute-slice`, `expo-alignment`.
+
+### Not checked, because the session that wrote this could not
+
+The commit dev is running, the state of GitHub, and whether calandder.com serves anything.
+All three are one command each from the Mac.
 
 ---
 
@@ -14,7 +175,7 @@ project *is*.
 
 | Area | State |
 |---|---|
-| Backend architecture | Settled — Architecture.md v0.2, 28 logged decisions |
+| Backend architecture | Settled — Architecture.md v0.2, 43 logged decisions |
 | Data model | Settled to the key-schema level; item attributes specified in §4.3 |
 | Sync and offline | **Built.** Change log, delta endpoint, mutation queue, client push/pull (§5) |
 | Invites, membership, roles | Designed (§7, §8); leaving and removal are on the API, invites are still local |
@@ -71,13 +232,10 @@ and `terraform.tfvars`, the repository variables and GitHub Environments.
   deliberately **absent** — inert until free/busy exists, and a dead toggle would pollute any
   judgement of whether the screen works.
 
-### Unblocked next artefacts
+### What is next
 
-1. First-run flow: create calendar → first event → invite (§3.5).
-2. Event creation, with natural-language entry and duplicate detection.
-3. Cognito user pool and the three Lambda trigger definitions (§3.2) — writable now,
-   appliable later.
-4. The first Lambda handler and route, against `@calder/core`.
+All four of the artefacts once listed here are built. What is outstanding is the list under
+"Before real users" at the top of this file.
 
 ### Known limitation: expo-sqlite on web
 
@@ -90,8 +248,9 @@ this app in a browser.
 
 ## Still open
 
-1. Confirm how Cognito bills **Apple/Google federation** before relying on the Lite tier —
-   OIDC federation is priced separately with only 50 free MAUs (§13.1).
+1. ~~Confirm how Cognito bills Apple/Google federation.~~ **Resolved (Sept 2026):** they
+   are social providers and bill like direct sign-ins with the full free tier; the 50-MAU
+   rate is for generic OIDC and SAML only. Lite, revisit at $220/month (§13.1, decision 42).
 2. **Festival source licensing** — blocks the catalogue work, deferred with it (§13.3).
 3. **Change-log retention** — 90 days assumed, never validated (§13.4).
 4. **Group size ceiling** — above roughly 500 members, "one query returns the whole calendar"
@@ -124,12 +283,11 @@ this app in a browser.
    performing artist. Needs a vision-capable model behind a Lambda, an image upload path (§3.4,
    presigned PUT), and a review step before anything is written, since extraction will be
    wrong sometimes and a wrong time on a shared calendar is worse than no event.
-10. **Alpha build readiness (Sept 2026).** The seven blockers are done: deletion and leaving,
-   local writes drawn as settled (`LOCAL_ONLY` in `src/config.ts`, now `false`: sync landed Oct 2026),
-   first-run identity, example data as a Settings choice, an error boundary plus
-   `reportError` seam for Sentry and a Send feedback row (mailto hello@calandder.com),
-   icon and splash (`tools/icon.py`), and the domain. Still open before TestFlight: an
-   Android emulator run, `expo-updates`, local reminders, a Sentry DSN.
+10. **Alpha build readiness.** The seven September blockers are done (deletion and leaving,
+   first-run identity, example data as a Settings choice, the error boundary and
+   `reportError` seam, a Send feedback row, icon and splash, the domain), and sync landed in
+   October. What is left is under "Before real users" at the top, which replaces the short
+   list that used to sit here.
 
 ## Conventions
 
@@ -181,8 +339,10 @@ Ordered roughly by how expensive they are to discover late.
     return and tap it again. Accepted for v1; pending invites (§7.1) are the real mitigation.
 11. **GSI writes are billed as extra writes.** A fat projection is the classic way a DynamoDB
     bill doubles quietly. Project only what is needed (§4.2).
-12. **Terraform should not own Lambda code.** Coupling code deploys to state applies is slow
-    and makes rollback awkward. `ignore_changes` on the code hash, ship via CI (§3.6).
+12. **Terraform should not own Lambda code**, eventually. Coupling code deploys to state
+    applies is slow and makes rollback awkward. Decision 37 has Terraform own the bundle
+    for now, until deploys outpace infrastructure changes; then `ignore_changes` on the
+    code hash and ship via CI (§3.6).
 13. **Cognito is likely the largest single line item** at scale — three to ten times the whole
     compute and storage bill. Keep auth behind an interface (§3.2, §10).
 
