@@ -215,10 +215,17 @@ Three things worth knowing when something looks stuck:
   server could not be reached, or changed later on the Profile screen, queues
   one `PUT /v1/me/profile` under the fixed mutation id `profile` with an empty
   `calendar_id`, so several edits before the phone is online collapse into
-  one request carrying the latest pair. A 409 from that queued write is
-  dropped like any other 4xx and only logged: by then the field it belongs on
-  is gone, so the handle stays locally while the server holds none. Known gap;
-  the Profile screen should read the refusal back.
+  one request. It carries only the fields that changed, merged with whatever
+  is already waiting: the other field may have been changed on another phone.
+  It belongs to no calendar, so a failure that might work later does not hold
+  up the writes behind it. A 409 means the handle went to somebody else in
+  the meantime: the phone goes back to the handle the account holds, sends
+  the name again on its own, and shows an alert saying the handle is taken.
+  When the account holds no handle at all (a first run finished offline), the
+  phone keeps the refused one until the person picks another. Known gap.
+  The profile row is only removed if it still holds what was sent, so an
+  edit made while its request was in flight goes on the next drain. A write
+  left queued by one account is dropped when a different account signs in.
 
 ## Which environment a build talks to
 

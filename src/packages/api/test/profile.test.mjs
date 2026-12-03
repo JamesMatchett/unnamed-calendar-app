@@ -131,7 +131,8 @@ test("a handle that normalises to too little is a 400", async () => {
 });
 
 test("a blank or oversized name is a 400", async () => {
-  for (const displayName of ["", "   ", "x".repeat(41), undefined, 7]) {
+  // Not `undefined`: a name left out is now "leave it alone", tested below.
+  for (const displayName of ["", "   ", "x".repeat(41), null, 7]) {
     const result = await putProfile(TABLE, JAMES, { displayName, handle: "james" }, NOW, db);
     assert.equal(result.ok, false, `accepted ${JSON.stringify(displayName)}`);
     assert.equal(result.status, 400);
@@ -225,6 +226,68 @@ test("a claim whose holder has moved on is stale, and can be taken", async () =>
   assert.equal(luke.ok, true, "a lock nobody is using is not a lock");
   assert.equal((await claimOf("james")).userId, LUKE);
   assert.equal((await stored(JAMES)).handle, "jim", "James is untouched");
+});
+
+test("a claim still in flight is not stale, however empty the profile behind it", async () => {
+  // James's PUT has written its claim and not yet its profile. That is also
+  // what an abandoned claim looks like, so only its age can tell them apart:
+  // taking it over now would leave James and Luke both holding "james" once
+  // James's profile write lands.
+  await db.send(
+    new PutCommand({
+      TableName: TABLE,
+      Item: { PK: handlePk("james"), SK: SK.meta(), entityType: "handle", handle: "james", userId: JAMES, claimedAt: NOW },
+    }),
+  );
+  const soon = "2026-10-25T12:00:05.000Z";
+  const luke = await putProfile(TABLE, LUKE, { displayName: "Luke", handle: "james" }, soon, db);
+  assert.equal(luke.ok, false);
+  assert.equal(luke.status, 409);
+  assert.equal((await claimOf("james")).userId, JAMES);
+
+  const james = await putProfile(TABLE, JAMES, { displayName: "James", handle: "james" }, soon, db);
+  assert.equal(james.ok, true, "and the PUT it belonged to still finishes");
+  assert.equal((await stored(LUKE))?.handle, undefined);
+});
+
+test("a takeover loses to the holder's own retry arriving first", async () => {
+  // Luke has read James's old, unbacked claim and judged it stale. Before
+  // Luke's takeover lands, James's retry claims it afresh. The takeover is
+  // conditioned on the claim Luke actually read, so it must now fail.
+  const stale = { PK: handlePk("james"), SK: SK.meta(), entityType: "handle", handle: "james", userId: JAMES, claimedAt: NOW };
+  await db.send(new PutCommand({ TableName: TABLE, Item: stale }));
+  const racing = {
+    send: async (command) => {
+      const out = await db.send(command);
+      // Straight after Luke reads the claim, James's retry rewrites it.
+      // The read of the claim: the one command keyed on it that carries no item.
+      if (command.input.Key?.PK === handlePk("james")) {
+        await db.send(new PutCommand({ TableName: TABLE, Item: { ...stale, claimedAt: LATER } }));
+      }
+      return out;
+    },
+  };
+  const luke = await putProfile(TABLE, LUKE, { displayName: "Luke", handle: "james" }, LATER, racing);
+  assert.equal(luke.status, 409);
+  assert.equal((await claimOf("james")).userId, JAMES);
+});
+
+test("a name on its own leaves the handle alone, and a handle on its own leaves the name", async () => {
+  // The second phone still believes the handle is "james". If its name edit
+  // carried that along, the rename to "jim" made on the first phone is undone.
+  await putProfile(TABLE, JAMES, { displayName: "James", handle: "james" }, NOW, db);
+  await putProfile(TABLE, JAMES, { handle: "jim" }, LATER, db);
+  const renamed = await putProfile(TABLE, JAMES, { displayName: "Jim M" }, LATER, db);
+  assert.equal(renamed.ok, true);
+  assert.deepEqual(
+    { displayName: renamed.profile.displayName, handle: renamed.profile.handle },
+    { displayName: "Jim M", handle: "jim" },
+  );
+  assert.equal((await claimOf("jim")).userId, JAMES);
+  assert.equal(await claimOf("james"), undefined);
+
+  const neither = await putProfile(TABLE, JAMES, {}, LATER, db);
+  assert.equal(neither.status, 400);
 });
 
 test("releasing the old handle does not unlock one that has since been repaired away", async () => {

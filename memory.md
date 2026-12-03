@@ -1,6 +1,6 @@
 # Cal&der — working memory
 
-Last updated: 2026-11-30
+Last updated: 2026-12-03
 
 Carry-over state for future sessions: where the project actually is, the conventions in use,
 and the traps that cost real thought to find. Read [context.md](context.md) first for what the
@@ -218,8 +218,9 @@ Anything marked "first binary" is a native change and cannot be added by an upda
       tester silently unsynced.
 - [ ] **The root layout's hooks run outside the error boundary**, so a database failure at
       launch closes the app.
-- [ ] **A handle changed on the Profile screen can be refused with no word**; the phone
-      keeps a handle the server does not hold.
+- [x] **A handle changed on the Profile screen can be refused with no word.** Fixed
+      3 December: the phone goes back to the handle the account holds, resends the name on
+      its own, and shows "&handle is taken". Not yet seen on a device.
 - [ ] **Server logs cannot be tied to a tester.** Add `uid` to the access log, log one line
       per non-2xx from the handler, raise retention from 14 to 90 days.
 - [ ] **No alarms, no budget, no uptime check.** Dev went down in November and an audit
@@ -290,7 +291,7 @@ until T1 is done. Write the date and build number beside each tick.
 ### Checked and not needed
 
 - An Apple Developer team is already in use (`K9S677LMQS`), and the team id is already in
-  the association file. Notes saying otherwise are stale, including "Still open" item 6.
+  the association file.
 - Suggestions only appear through example data.
 - Dependabot PRs #14 and #15 are open and green. Not blocking; merging either starts a dev
   apply.
@@ -322,11 +323,12 @@ The script that finishes all of it is saved in the shared notes folder as
 
 ## Where things stand
 
-**Core loop on AWS (Oct 2026).** The dev environment is applied and the iOS app talks to it.
+**Core loop on AWS (Oct 2026).** The dev environment was applied and the iOS app talked to it; dev has been down since
+November 2026 (first item of T0).
 
 | Area | State |
 |---|---|
-| Backend architecture | Settled — Architecture.md v0.2, 43 logged decisions |
+| Backend architecture | Settled — Architecture.md v0.2, 44 logged decisions |
 | Data model | Settled to the key-schema level; item attributes specified in §4.3 |
 | Sync and offline | **Built.** Change log, delta endpoint, mutation queue, client push/pull (§5) |
 | Invites, membership, roles | Designed (§7, §8); leaving and removal are on the API, invites are still local |
@@ -338,7 +340,8 @@ The script that finishes all of it is saved in the shared notes folder as
 
 ### Infrastructure and CI
 
-Dev is live; the `calder-dev` SSO profile applies it from a laptop and CI applies it on a
+Dev is down as of 30 November 2026 (first item of T0). When it is up, the `calder-dev` SSO
+profile applies it from a laptop and CI applies it on a
 push to `main`. The API reports the commit it was built from at `/v1/health`, which is how
 to tell whether dev has caught up with `main`. The Apple provider shows a permanent plan
 diff on five `provider_details` keys AWS adds itself; harmless, and an apply re-adds them.
@@ -385,6 +388,13 @@ and `terraform.tfvars`, the repository variables and GitHub Environments.
   to the mutation queue when the server cannot be reached, and `signIn` restores the pair
   from the server so a reinstall skips the name step. The trigger still writes the
   provider's name as `name`; the handler reads `displayName` first and falls back to it.
+  Reviewed and corrected on 3 December 2026: a stale claim is only taken over once it is a
+  minute old (a younger one may be a `PUT` in flight, and taking it gave two people one
+  handle); the `PUT` changes only the fields it is sent, and the phone sends only what
+  changed; a queued write refused as taken puts the account's handle back on the phone and
+  says so; an edit made while a write is in flight is no longer deleted with it; clearing
+  data keeps the unsent profile write; a different account signing in drops one the last
+  account left queued. Not yet run on a device.
 
 - **Friends prototype** — search (handle / name / email), "Add friend" on suggestions, and a
   Manage friends screen with incoming, outgoing and accepted. Local only: a `directory` table
@@ -427,8 +437,8 @@ this app in a browser.
 6. ~~The app-invite link is a placeholder.~~ Points at `https://calandder.com/get`, served
    from `site/get/index.html` (detects the phone, sends to TestFlight now and the store
    later; `?from=<handle>` carries the inviter). **Still to do: deploy `site/` to the domain
-   and fill in the TestFlight link**, plus the Apple Team ID in
-   `site/.well-known/apple-app-site-association` for universal links.
+   and fill in the TestFlight link.** The Apple Team ID is already in
+   `site/.well-known/apple-app-site-association`.
 7. **WhatsApp group chats as an event source (idea, Oct 2026).** Not possible directly: the
    only API is the Business Platform, which does not expose personal groups or in-chat Events.
    Routes if it is ever wanted: the iOS/Android share sheet into the app (reuses natural-language

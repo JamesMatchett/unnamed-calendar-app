@@ -28,6 +28,11 @@
  *                                claim checks whether the holder's profile still
  *                                says that handle, and takes a stale one over.
  *
+ * A claim is only stale once it is older than any request could still be
+ * running (CLAIM_GRACE_MS). Without that, the first state above is also what a
+ * PUT in flight looks like, and a second person asking in that window would
+ * take the handle from under it and both would end up holding it.
+ *
  * The profile is therefore the truth and the claim is the lock, which is also
  * why nothing ever reads a claim to learn who somebody is.
  */
@@ -57,6 +62,13 @@ export type PutProfileResult =
 
 /** The longest a display name can be. Matches the field in the app. */
 export const DISPLAY_NAME_MAX = 40;
+
+/**
+ * How old a claim must be before its holder's profile is allowed to disown it.
+ * Well past the function's 10 second timeout and API Gateway's 30, so a claim
+ * this old cannot belong to a PUT that is about to write its profile.
+ */
+export const CLAIM_GRACE_MS = 60_000;
 
 /**
  * The stored item, which may predate this module.
@@ -154,16 +166,21 @@ async function claim(
   if (typeof holder !== "string") return false;
   const theirs = await readProfile(table, holder as UserId, db);
   if (theirs?.handle === handle) return false;
+  // Young enough to be a PUT that has claimed and not yet written its profile.
+  const seen = held.Item?.["claimedAt"];
+  const age = Date.parse(now) - Date.parse(String(seen));
+  if (!(age >= CLAIM_GRACE_MS)) return false;
 
   try {
     await db.send(
       new PutCommand({
         TableName: table,
         Item: item,
-        // Still theirs, specifically: if a third party took it in between, the
-        // condition fails and the answer is an honest 409.
-        ConditionExpression: "userId = :stale",
-        ExpressionAttributeValues: { ":stale": holder },
+        // Still theirs and still the claim we judged: if a third party took it
+        // in between, or the holder's own retry has just claimed it afresh,
+        // the condition fails and the answer is an honest 409.
+        ConditionExpression: "userId = :stale AND claimedAt = :seen",
+        ExpressionAttributeValues: { ":stale": holder, ":seen": seen },
       }),
     );
     return true;
@@ -174,7 +191,11 @@ async function claim(
 }
 
 /**
- * Set the name and handle. Creates the profile when the trigger did not.
+ * Set the name, the handle, or both. Creates the profile when the trigger did not.
+ *
+ * A field left out is left alone. A phone that only changed the name must not
+ * send the handle it last saw, or a rename made on another phone is undone by
+ * the next edit here.
  *
  * Idempotent, because the app queues this and retries it: the same body twice
  * is one profile and one claim. Re-sending your own handle is the ordinary
@@ -187,39 +208,50 @@ export async function putProfile(
   now: Instant,
   db: DynamoDBDocumentClient = client(),
 ): Promise<PutProfileResult> {
-  const name = typeof body.displayName === "string" ? body.displayName.trim() : "";
-  if (name.length === 0 || name.length > DISPLAY_NAME_MAX) {
-    return {
-      ok: false,
-      status: 400,
-      detail: `displayName must be 1 to ${DISPLAY_NAME_MAX} characters`,
-    };
+  if (body.displayName === undefined && body.handle === undefined) {
+    return { ok: false, status: 400, detail: "displayName or handle is required" };
   }
-  if (typeof body.handle !== "string") {
-    return { ok: false, status: 400, detail: "handle must be a string" };
+
+  let name: string | undefined;
+  if (body.displayName !== undefined) {
+    name = typeof body.displayName === "string" ? body.displayName.trim() : "";
+    if (name.length === 0 || name.length > DISPLAY_NAME_MAX) {
+      return {
+        ok: false,
+        status: 400,
+        detail: `displayName must be 1 to ${DISPLAY_NAME_MAX} characters`,
+      };
+    }
   }
-  // Normalised here, whatever the client did: the same rule the field applies,
-  // so a client that skipped it still cannot store a handle the link builder
-  // would spell differently.
-  const handle = normaliseHandle(body.handle);
-  const fault = handleFault(handle, false);
-  if (fault !== null) {
-    return {
-      ok: false,
-      status: 400,
-      detail:
-        fault === "empty"
-          ? "handle needs letters or digits"
-          : `handle must be at least ${HANDLE_MIN} characters`,
-    };
+
+  let handle: string | undefined;
+  if (body.handle !== undefined) {
+    if (typeof body.handle !== "string") {
+      return { ok: false, status: 400, detail: "handle must be a string" };
+    }
+    // Normalised here, whatever the client did: the same rule the field applies,
+    // so a client that skipped it still cannot store a handle the link builder
+    // would spell differently.
+    handle = normaliseHandle(body.handle);
+    const fault = handleFault(handle, false);
+    if (fault !== null) {
+      return {
+        ok: false,
+        status: 400,
+        detail:
+          fault === "empty"
+            ? "handle needs letters or digits"
+            : `handle must be at least ${HANDLE_MIN} characters`,
+      };
+    }
   }
 
   const current = await readProfile(table, userId, db);
   const previous = current?.handle;
 
-  if (previous !== handle) {
-    const taken = await claim(table, handle, userId, now, db);
-    if (!taken) return { ok: false, status: 409, detail: `&${handle} is taken` };
+  if (handle !== undefined && previous !== handle) {
+    const claimed = await claim(table, handle, userId, now, db);
+    if (!claimed) return { ok: false, status: 409, detail: `&${handle} is taken` };
   }
 
   // An update rather than a put, so the trigger's `name` and `createdAt`, and
@@ -229,13 +261,15 @@ export async function putProfile(
       TableName: table,
       Key: { PK: userPk(userId), SK: SK.profile() },
       UpdateExpression:
-        "SET displayName = :name, handle = :handle, updatedAt = :now, " +
+        "SET updatedAt = :now, " +
+        (name === undefined ? "" : "displayName = :name, ") +
+        (handle === undefined ? "" : "handle = :handle, ") +
         "entityType = if_not_exists(entityType, :type), " +
         "userId = if_not_exists(userId, :me), " +
         "createdAt = if_not_exists(createdAt, :now)",
       ExpressionAttributeValues: {
-        ":name": name,
-        ":handle": handle,
+        ...(name === undefined ? {} : { ":name": name }),
+        ...(handle === undefined ? {} : { ":handle": handle }),
         ":now": now,
         ":type": "user",
         ":me": userId,
@@ -243,7 +277,7 @@ export async function putProfile(
     }),
   );
 
-  if (previous !== undefined && previous !== handle) {
+  if (handle !== undefined && previous !== undefined && previous !== handle) {
     // Only if it is still ours. If the repair path above has already handed it
     // to somebody else, deleting it would unlock their handle.
     try {
@@ -264,8 +298,8 @@ export async function putProfile(
     ok: true,
     profile: view(userId, {
       ...current,
-      displayName: name,
-      handle,
+      ...(name === undefined ? {} : { displayName: name }),
+      ...(handle === undefined ? {} : { handle }),
       createdAt: current?.createdAt ?? now,
     }),
   };
