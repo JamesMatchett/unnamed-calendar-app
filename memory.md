@@ -21,6 +21,18 @@ is from that verified set unless it says "unverified". The evidence, with file a
 each, is in `testflight-audit.md` beside this file. Still to do, in "Audit not finished" at
 the end: three areas never read and two read but not re-checked.
 
+**Where this stands on 3 December 2026, and what happens next:**
+
+1. You fix the AWS account (first item of T0). Likely cause, your own guess: the card on
+   the account expired.
+2. `aws sso login --profile calder-dev`, then check what survived (zones, API, user pool,
+   table) and whether anything needs rebuilding with Terraform.
+3. Re-run the failed `plan (dev)` check on PR #16, then merge it. CI applies the profile
+   routes to dev. Check `/v1/health` is 200.
+4. Build for TestFlight: the `testflight` profile, `usesAppleSignIn`, EAS login and init,
+   the App Store Connect record, a local Release build first (rest of T0).
+5. Then the join route (T1), or testers can sign in and do nothing together.
+
 Tiers, in the order to work them:
 
 - **T0** nobody can install or sign in
@@ -50,9 +62,24 @@ Do these in order. The first one may be urgent for a different reason: data.
       explain it. If the account is suspended or closed there may be a clock on the table,
       the pool and the state bucket. The domain registration itself is fine (expires
       3 September 2027).
-      Do: sign in to the AWS management account, look at Billing, the account status banner
-      and Organizations > Accounts for 392852903961. Then `aws sso login --profile
-      calder-dev` and `aws sts get-caller-identity --profile calder-dev`.
+      Re-checked 3 December: unchanged. The registration was looked up and is healthy
+      (status `ok`, not `clientHold`, registrar is Amazon, untouched since the day it was
+      bought), so the domain does not need re-registering or verifying. CI is refused as
+      well: the `plan (dev)` job cannot assume its role (`Not authorized to perform
+      sts:AssumeRoleWithWebIdentity`), a fourth service in the same account. Most likely
+      cause, the owner's own guess: the payment card expired. One card on the management
+      account pays for every member account, so one failed payment would stop the apex
+      zone and the dev account together. Still unconfirmed, and from outside "suspended"
+      and "deleted" look the same.
+      Do: sign in as the root user of the management account (the email that receives the
+      AWS invoices; SSO is not the route to billing). Add the new card under Payment
+      preferences, make it the default, then pay each past-due invoice by hand under
+      Payments. The suspension email gives the dates that matter. If paying does not
+      clear it, open an Account and billing case with AWS Support, which is free. Then
+      `aws sso login --profile calder-dev` and `aws sts get-caller-identity --profile
+      calder-dev`. If resources were deleted, Terraform rebuilds dev, but the Apple key
+      has to be re-entered, the Apple Services ID pointed at the new Cognito domain, and
+      the registrar pointed at the new zone's name servers.
       Done when: `curl https://api.dev.calandder.com/v1/health` returns 200 and
       `curl https://api.dev.calandder.com/v1/config` returns JSON with `SignInWithApple`
       in `providers`. Until then no CI plan or apply can pass either.
@@ -60,10 +87,13 @@ Do these in order. The first one may be urgent for a different reason: data.
       `/v1/config` before any Apple sheet opens (`src/apps/mobile/src/lib/auth.ts:109`), and
       so does the hourly token refresh. There is no `auth.dev` host: the sheet is on
       `calder-dev.auth.eu-west-2.amazoncognito.com`, which is not tied to the domain.
-- [ ] **Merge and push this branch** (`claude/nice-kare-4af86f`, holding `f3ef813` and the
-      memory commits), so CI applies `GET`/`PUT /v1/me/profile` to dev. Without it a build
-      from this branch never stores the name and handle on the account, and a reinstall asks
-      for them again. Needs dev alive first, or the apply goes red.
+- [ ] **Merge PR #16** (`claude/nice-kare-4af86f`: the profile routes, the review fixes in
+      `8e4fe75`, and these documents), so CI applies `GET`/`PUT /v1/me/profile` to dev.
+      Pushed and open since 3 December; `tests and checks` and `fmt and validate` pass,
+      `plan (dev)` fails only because AWS refuses CI. Without the merge a build never
+      stores the name and handle on the account, and a reinstall asks for them again.
+      Needs dev alive first, or the apply goes red. After the apply, do the reinstall
+      check on a phone: the profile fixes have never run on a device.
 - [ ] **Add a build profile that TestFlight will take and that talks to dev.** Neither
       existing profile works: `preview` is `distribution: internal`, which is ad hoc signing
       and is refused by App Store Connect; `production` compiles in `api.calandder.com`,
@@ -312,12 +342,19 @@ The session ran out of usage twice. Not yet covered:
 The script that finishes all of it is saved in the shared notes folder as
 `testflight-audit-finish.js`, with the raw findings beside it.
 
-### State on 30 November, from the Mac
+### State on 3 December, from the Mac
 
-- GitHub: `main` is `035e1f0`. This branch is not on GitHub.
+- GitHub: `main` is `035e1f0`. PR #16 is open from `claude/nice-kare-4af86f`, not merged.
 - Dev: last applied by CI at `035e1f0` on 25 October; last seen healthy 1 November; down on
-  30 November (first item of T0).
-- AWS: the `calder-dev` SSO token has expired.
+  30 November and still down on 3 December (first item of T0).
+- AWS: the `calder-dev` SSO token has expired, and a login attempt on 3 December timed out
+  before the browser step was finished.
+- PR #16 was reviewed on three axes (bugs, standards, spec) on 3 December. Six of seven
+  bugs are fixed in `8e4fe75`. Left alone: restoring an identity from the server deletes
+  any other local directory row holding that handle, which today can only be an example
+  person or a local placeholder. Also left: the code-smell findings (four copies of
+  `lostTheRace`, the unused `HandleClaimItem`, `Profile` and `ProfileView` being one
+  shape), which are tidying, not faults.
 
 ---
 
