@@ -71,7 +71,13 @@ export function applyCalendar(db: SQLite.SQLiteDatabase, item: CalendarItem): vo
        status = excluded.status,
        created_by = excluded.created_by,
        created_at = excluded.created_at,
-       version = excluded.version`,
+       version = excluded.version
+     -- Never backwards. The feed delivers this phone's own edits back to it a
+     -- moment late, so the pull that follows a second edit carries the first
+     -- one's copy, and taking it undid the second on screen until the next
+     -- sync. The phone never raises a calendar's version itself, so a lower
+     -- one is always an older copy.
+     WHERE excluded.version >= calendars.version`,
     [
       item.calendarId,
       item.name,
