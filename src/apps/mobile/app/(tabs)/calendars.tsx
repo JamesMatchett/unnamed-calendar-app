@@ -127,11 +127,11 @@ export default function CalendarsScreen() {
       </ScrollView>
 
       {/* Creating is the action this screen exists to make easy, so it stays
-          reachable without scrolling to the bottom of a long list. */}
-      <Pressable
-        onPress={() => router.push("/calendar/new")}
-        accessibilityRole="button"
-        accessibilityLabel="New calendar"
+          reachable without scrolling to the bottom of a long list. Joining
+          sits beside it, quieter: it is the other way a calendar gets into
+          this list, and the only way in for somebody whose invite link did
+          not open the app when they tapped it. */}
+      <View
         style={{
           position: "absolute",
           right: space.lg,
@@ -139,23 +139,59 @@ export default function CalendarsScreen() {
           flexDirection: "row",
           alignItems: "center",
           gap: space.sm,
-          paddingHorizontal: space.xl,
-          paddingVertical: space.md,
-          borderRadius: radius.pill,
-          backgroundColor: t.color.accentFill,
-          shadowColor: "#000",
-          shadowOpacity: 0.18,
-          shadowRadius: 12,
-          shadowOffset: { width: 0, height: 4 },
-          elevation: 4,
         }}
       >
-        <Ionicons name="add" size={19} color={t.color.onAccent} />
-        <Text style={{ ...type.label, color: t.color.onAccent }}>New</Text>
-      </Pressable>
+        <Pressable
+          onPress={() => router.push("/join")}
+          accessibilityRole="button"
+          accessibilityLabel="Join a calendar with an invite link"
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: space.sm,
+            paddingHorizontal: space.lg,
+            paddingVertical: space.md,
+            borderRadius: radius.pill,
+            borderWidth: 1,
+            borderColor: t.color.border,
+            backgroundColor: t.color.surface,
+            ...floating,
+          }}
+        >
+          <Ionicons name="link" size={17} color={t.color.text} />
+          <Text style={{ ...type.label, color: t.color.text }}>Join</Text>
+        </Pressable>
+        <Pressable
+          onPress={() => router.push("/calendar/new")}
+          accessibilityRole="button"
+          accessibilityLabel="New calendar"
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: space.sm,
+            paddingHorizontal: space.xl,
+            paddingVertical: space.md,
+            borderRadius: radius.pill,
+            backgroundColor: t.color.accentFill,
+            ...floating,
+          }}
+        >
+          <Ionicons name="add" size={19} color={t.color.onAccent} />
+          <Text style={{ ...type.label, color: t.color.onAccent }}>New</Text>
+        </Pressable>
+      </View>
     </View>
   );
 }
+
+/** What lifts the two buttons off the list they sit over. */
+const floating = {
+  shadowColor: "#000",
+  shadowOpacity: 0.18,
+  shadowRadius: 12,
+  shadowOffset: { width: 0, height: 4 },
+  elevation: 4,
+} as const;
 
 /** Today as YYYY-MM-DD in the phone's zone, which is what end dates compare against. */
 function localDate(d: Date): string {

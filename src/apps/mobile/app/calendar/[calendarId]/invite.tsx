@@ -105,7 +105,11 @@ export default function InviteScreen() {
 
   const share = () => {
     void shareLink({
-      text: `Join ${calendar.name} on Cal&der`,
+      // The second sentence is for as long as a tapped link has nowhere to
+      // land: the website does not yet tell iOS the link belongs to the app,
+      // so the person at the other end needs telling where to paste it. It
+      // comes out when the site serves that file.
+      text: `Join ${calendar.name} on Cal&der. If the link doesn't open the app, copy it, then open Calendars and tap Join.`,
       url,
       subject: `Join ${calendar.name} on Cal&der`,
     });

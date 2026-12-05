@@ -132,3 +132,35 @@ export const ownPlansCalendarId = (userId: string): CalendarId =>
 
 export const isOwnPlansCalendarId = (calendarId: string): boolean =>
   calendarId.startsWith(OWN_PLANS_PREFIX);
+
+// --- invite links ------------------------------------------------------------
+
+const INVITE_TOKEN = /^[0-9a-f]{32}$/;
+
+/**
+ * The shape of an invite link's token: sixteen random bytes in lower-case hex
+ * (decision 49). The server makes them; this only says what one looks like,
+ * so the server can turn junk away before a read and the phone can tell a
+ * pasted link from a pasted anything else.
+ */
+export const isInviteToken = (value: unknown): value is string =>
+  typeof value === "string" && INVITE_TOKEN.test(value);
+
+/**
+ * The token in whatever somebody pasted, or null if there is none.
+ *
+ * People paste what they were sent, not what a field asks for: the link, the
+ * link with the rest of the message round it, the link with a full stop the
+ * sentence ended on, or the code on its own. So this looks for `/join/` and a
+ * token after it anywhere in the text, whichever site or scheme is in front,
+ * and failing that accepts the text if the whole of it is a token.
+ *
+ * Capitals are lowered first. A token never has any, so nothing is lost, and
+ * a keyboard that capitalised the first letter has not broken the link.
+ */
+export function inviteTokenFrom(pasted: string): string | null {
+  const text = pasted.trim().toLowerCase();
+  if (isInviteToken(text)) return text;
+  const found = /\/join\/([0-9a-f]{32})(?![0-9a-f])/.exec(text);
+  return found?.[1] ?? null;
+}

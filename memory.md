@@ -230,7 +230,13 @@ This is the one large piece of code between here and a useful test.
       the apex zone is outside Terraform. iOS only hands the link to the app when
       `/.well-known/apple-app-site-association` is served with 200 and JSON. The join
       screen itself works from `calandder://join/<token>`, which is how it was tried.
-      Stopgap without a site: share that form, or add a paste-a-link field.
+      **Stopgap, built 5 December:** Calendars has a "Join" button beside "New" that
+      takes a pasted link (or the whole message it came in) and opens the invite, and
+      the shared message now ends "If the link doesn't open the app, copy it, then open
+      Calendars and tap Join." That gets a tester in today. Still dead until the site
+      exists: the code on the invite screen, since a camera opens the `https://` link
+      in a browser. When the site serves the file, take the second sentence out of the
+      shared message (`app/calendar/[calendarId]/invite.tsx`); the Join button can stay.
 - [ ] **Removing somebody does not replace the link.** (You) They still know it. With
       approval on they wait at the door, marked as removed before. With approval off a
       second account of theirs walks in. Until the app says so, replace the link after

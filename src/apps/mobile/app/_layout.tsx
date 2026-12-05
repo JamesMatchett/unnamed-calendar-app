@@ -146,6 +146,9 @@ export default function RootLayout() {
         {/* Where universal links land: calandder.com/join/<token> (§7.1) and
             calandder.com/add/<handle> (§7.3). */}
         <Stack.Screen name="join/[token]" options={{ presentation: "modal" }} />
+        {/* The same invite by a pasted link, for when a tapped one has
+            nowhere to land. */}
+        <Stack.Screen name="join/index" options={{ presentation: "modal" }} />
         <Stack.Screen name="add/[handle]" options={{ presentation: "modal" }} />
       </Stack>
       {/* The first run, as one flow. It ends by writing the appearance, which

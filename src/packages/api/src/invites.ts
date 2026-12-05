@@ -51,6 +51,7 @@ import {
   canInvite,
   invitePk,
   isActiveMember,
+  isInviteToken,
   isOwnPlansCalendarId,
   isOwner,
   joinNeedsApproval,
@@ -84,7 +85,6 @@ interface Fail<S extends number> {
  * 128 bits is far past guessing over a network.
  */
 const TOKEN_BYTES = 16;
-const TOKEN_SHAPE = /^[0-9a-f]{32}$/;
 
 /** A link's id: what the table is keyed by and what other items refer to. */
 export const inviteIdOf = (token: string): string =>
@@ -311,7 +311,7 @@ async function resolve(
   token: unknown,
   db: DynamoDBDocumentClient,
 ): Promise<Resolved | null> {
-  if (typeof token !== "string" || !TOKEN_SHAPE.test(token)) return null;
+  if (!isInviteToken(token)) return null;
   const inviteId = inviteIdOf(token);
 
   const invite = await readInvite(table, inviteId, db);
