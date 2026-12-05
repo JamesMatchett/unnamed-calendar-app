@@ -1,4 +1,6 @@
 import Constants, { ExecutionEnvironment } from "expo-constants";
+import { PICTURE_MAX_EDGE, PICTURE_QUALITY } from "@calder/core";
+import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
 import * as ImagePicker from "expo-image-picker";
 import { Alert, Linking, Platform } from "react-native";
 
@@ -10,9 +12,10 @@ import { Alert, Linking, Platform } from "react-native";
  * everything around a refusal. Two copies of that drift, which is how one screen
  * ends up explaining itself and the other silently doing nothing.
  *
- * Returns the chosen file URI, or null if nothing was picked. The URI stays
- * local: uploading it is the server's job (§3.4), and the client's job is only
- * to remember which image was chosen.
+ * Returns the URI of a copy shrunk for sending, or null if nothing was picked.
+ * The URI is a file on this phone. For a calendar's cover the sync uploads it
+ * and swaps it for a reference (§3.4); until then the local row holds it, so
+ * the picture shows at once and offline.
  */
 export async function pickCoverImage(): Promise<string | null> {
   // iOS shows its permission sheet exactly ONCE. After a Deny, every later
@@ -39,7 +42,41 @@ export async function pickCoverImage(): Promise<string | null> {
   });
 
   if (result.canceled) return null;
-  return result.assets?.[0]?.uri ?? null;
+  const asset = result.assets?.[0];
+  if (asset === undefined) return null;
+  return shrink(asset.uri, asset.width, asset.height);
+}
+
+/**
+ * A picture no bigger than it needs to be, as a JPEG.
+ *
+ * A phone camera's photograph is twelve megapixels and several megabytes, and
+ * a cover is drawn a few hundred points wide. Sent as taken, it would cost the
+ * sender's data and every member's, each time, to show detail no screen here
+ * can draw. PICTURE_MAX_EDGE on the long side is sharp on a tablet and comes
+ * out at a few hundred kilobytes.
+ *
+ * Always saved again, even when it is already small enough, so that what is
+ * sent is always a JPEG whatever was picked: a HEIC is something half the
+ * phones that might join a calendar cannot open.
+ *
+ * If shrinking fails the picture as picked is returned. It still shows on
+ * this phone, and the server's size limit is the backstop for the upload.
+ */
+async function shrink(uri: string, width: number, height: number): Promise<string> {
+  try {
+    const context = ImageManipulator.manipulate(uri);
+    // Only ever down. Resizing by the long side keeps the shape.
+    if (Math.max(width, height) > PICTURE_MAX_EDGE) {
+      context.resize(width >= height ? { width: PICTURE_MAX_EDGE } : { height: PICTURE_MAX_EDGE });
+    }
+    const rendered = await context.renderAsync();
+    const saved = await rendered.saveAsync({ compress: PICTURE_QUALITY, format: SaveFormat.JPEG });
+    return saved.uri;
+  } catch (cause) {
+    if (__DEV__) console.warn("[pictures] could not shrink the picture", cause);
+    return uri;
+  }
 }
 
 /**

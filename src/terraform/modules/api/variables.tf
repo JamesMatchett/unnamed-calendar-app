@@ -55,6 +55,16 @@ variable "table_stream_arn" {
   type        = string
 }
 
+variable "media_bucket_name" {
+  description = "The private bucket uploaded pictures are kept in (§3.4)."
+  type        = string
+}
+
+variable "media_bucket_arn" {
+  description = "ARN of the pictures bucket, for the function's policy."
+  type        = string
+}
+
 variable "table_kms_key_arn" {
   description = <<-EOT
     The table's CMK. A customer-managed key means DynamoDB permission alone is not

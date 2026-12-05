@@ -103,6 +103,44 @@ resource "aws_iam_role_policy" "table_access" {
   policy = data.aws_iam_policy_document.table_access.json
 }
 
+# Pictures (§3.4). The function never carries a picture: it signs a form for a
+# phone to send one through and a link for a member to read one by, and a
+# signature is only as good as the signer's own permission, so these are the
+# permissions those forms and links lend out.
+data "aws_iam_policy_document" "media_access" {
+  statement {
+    effect = "Allow"
+    actions = [
+      "s3:PutObject",
+      # Also how the first bytes of an upload are read back and checked.
+      "s3:GetObject",
+      "s3:DeleteObject",
+    ]
+    # One prefix, the only one the code builds keys under.
+    resources = ["${var.media_bucket_arn}/cal/*"]
+  }
+
+  # Without this a read of a key that is not there answers 403, not 404, and
+  # "nothing was uploaded" becomes indistinguishable from "this role is broken".
+  statement {
+    effect    = "Allow"
+    actions   = ["s3:ListBucket"]
+    resources = [var.media_bucket_arn]
+
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["cal/*"]
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "media_access" {
+  name   = "media-access"
+  role   = aws_iam_role.lambda.id
+  policy = data.aws_iam_policy_document.media_access.json
+}
+
 # --- the function -----------------------------------------------------------
 
 # Declared, not left to Lambda. Lambda creates a group on first invocation with
@@ -140,6 +178,7 @@ resource "aws_lambda_function" "api" {
       CALDER_ENVIRONMENT  = var.environment
       CALDER_COMMIT       = var.commit
       CALDER_TABLE        = var.table_name
+      CALDER_MEDIA_BUCKET = var.media_bucket_name
       CALDER_USER_POOL_ID = var.user_pool_id
       CALDER_CLIENT_ID    = var.client_id
       CALDER_AUTH_DOMAIN  = var.auth_domain
@@ -243,6 +282,8 @@ resource "aws_apigatewayv2_route" "authenticated" {
     "GET /v1/calendars/{calendarId}",
     "PATCH /v1/calendars/{calendarId}",
     "DELETE /v1/calendars/{calendarId}",
+    "POST /v1/calendars/{calendarId}/cover",
+    "GET /v1/calendars/{calendarId}/cover",
     "GET /v1/calendars/{calendarId}/changes",
     "DELETE /v1/calendars/{calendarId}/members/{userId}",
     "PUT /v1/calendars/{calendarId}/events/{eventId}",

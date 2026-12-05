@@ -42,6 +42,13 @@ module "github_oidc" {
   state_bucket_arn     = local.state_bucket_arn
 }
 
+module "media" {
+  source = "../../modules/media"
+
+  project     = var.project
+  environment = var.environment
+}
+
 module "auth" {
   source = "../../modules/auth"
 
@@ -101,6 +108,9 @@ module "api" {
   table_arn         = module.data.table_arn
   table_stream_arn  = module.data.table_stream_arn
   table_kms_key_arn = module.data.kms_key_arn
+
+  media_bucket_name = module.media.bucket_name
+  media_bucket_arn  = module.media.bucket_arn
 
   domain_name = var.api_domain
   zone_id     = module.dns.zone_id

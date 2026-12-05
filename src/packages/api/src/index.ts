@@ -33,6 +33,7 @@ import {
 } from "./calendars.js";
 import { createEvent, deleteEvent, editEvent, type EventEdit, type NewEvent } from "./events.js";
 import { removeMember } from "./members.js";
+import { coverLink, startCoverUpload } from "./pictures.js";
 import { getProfile, putProfile } from "./profile.js";
 import { clearRsvp, putRsvp, setTicket } from "./rsvps.js";
 
@@ -55,6 +56,7 @@ export { accessTo } from "./access.js";
 export { createCalendar, deleteCalendar, editCalendar, listCalendars } from "./calendars.js";
 export { createEvent, deleteEvent, editEvent } from "./events.js";
 export { removeMember } from "./members.js";
+export { checkUploaded, coverLink, startCoverUpload } from "./pictures.js";
 export { getProfile, putProfile } from "./profile.js";
 export { clearRsvp, putRsvp, setTicket } from "./rsvps.js";
 export { changesSince } from "./changes.js";
@@ -360,10 +362,45 @@ export async function route(
         new Date(now).toISOString(),
       );
       if (result.ok) return json(200, { calendar: result.calendar });
-      return json(result.status, {
-        error: result.status === 409 ? "conflict" : result.status === 403 ? "forbidden" : "not_found",
-        detail: result.detail,
-      });
+      return refused(result.status, result.detail);
+    }
+
+    // --- cover pictures (§3.4) ---------------------------------------------
+
+    // Somewhere to send one. POST, because each call makes a new reference.
+    case "POST /v1/calendars/{calendarId}/cover": {
+      const who = caller(event);
+      if (!who.ok) return who.result;
+      const calendarId = event.pathParameters?.["calendarId"];
+      if (calendarId === undefined || calendarId === "") {
+        return refused(400, "no calendar id in the path");
+      }
+      const parsed = parseBody(event.body);
+      if (!parsed.ok) return refused(400, parsed.detail);
+
+      const result = await startCoverUpload(
+        env("CALDER_TABLE"),
+        calendarId as CalendarId,
+        who.userId,
+        parsed.value,
+      );
+      if (!result.ok) return refused(result.status, result.detail);
+      return json(201, { ref: result.ref, upload: result.upload, maxBytes: result.maxBytes });
+    }
+
+    // A link to the one the calendar shows, for a member, for five minutes.
+    case "GET /v1/calendars/{calendarId}/cover": {
+      const who = caller(event);
+      if (!who.ok) return who.result;
+      const calendarId = event.pathParameters?.["calendarId"];
+      if (calendarId === undefined || calendarId === "") {
+        return refused(400, "no calendar id in the path");
+      }
+      const result = await coverLink(env("CALDER_TABLE"), calendarId as CalendarId, who.userId);
+      // The sentence is for the logs. To the caller, "not a member" and "no
+      // picture" are the same 404, as everywhere else.
+      if (!result.ok) return json(404, { error: "not_found" });
+      return json(200, { ref: result.ref, url: result.url, expiresIn: result.expiresIn });
     }
 
     case "DELETE /v1/calendars/{calendarId}": {

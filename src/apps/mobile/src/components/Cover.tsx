@@ -1,8 +1,10 @@
 import { Ionicons } from "@expo/vector-icons";
-import { useState } from "react";
+import { looksLikePictureRef } from "@calder/core";
+import { useEffect, useState } from "react";
 import { Image, Text, View } from "react-native";
 
 import { coverSource } from "@/lib/images";
+import { cachedPicture, fetchPicture } from "@/lib/pictures";
 import { radius, space, type, useTheme } from "@/theme";
 
 /**
@@ -25,11 +27,30 @@ export function Cover({
   // Which value failed, rather than a flag, so choosing another picture is not
   // hidden by the last one's failure.
   const [failed, setFailed] = useState<string | null>(null);
-  const source = coverSource(value);
-  // A picture that will not load is drawn as no picture. A picked cover is a
-  // path into this phone's storage (§3.4) and iOS moves that storage on a
-  // reinstall, so the path can outlive the file; an empty grey box where the
-  // picture was reads as the app being broken.
+  const uploaded = typeof value === "string" && looksLikePictureRef(value);
+  const fetched = useUploadedPicture(uploaded ? value : null);
+
+  // An uploaded picture this phone is still fetching. Its space is held, so
+  // the screen does not jump when it lands; a picture that turns out not to
+  // be available falls through to nothing, like any other that will not load.
+  if (uploaded && fetched === undefined) {
+    return (
+      <View
+        style={{
+          width: "100%",
+          height,
+          borderRadius: radiusSize,
+          backgroundColor: t.color.surfaceAlt,
+        }}
+      />
+    );
+  }
+
+  const source = uploaded ? (fetched ? { uri: fetched } : null) : coverSource(value);
+  // A picture that will not load is drawn as no picture. A cover not yet
+  // uploaded is a path into this phone's storage (§3.4) and iOS moves that
+  // storage on a reinstall, so the path can outlive the file; an empty grey
+  // box where the picture was reads as the app being broken.
   if (!source || failed === value) return null;
 
   return (
@@ -46,6 +67,41 @@ export function Cover({
       }}
     />
   );
+}
+
+/**
+ * The file on this phone for an uploaded picture's reference.
+ *
+ * Undefined while it is being fetched, null when it cannot be had, and the
+ * file's address once it is here. Read from the cache first and in the same
+ * render, so a cover this phone already holds never shows as loading.
+ */
+function useUploadedPicture(ref: string | null): string | null | undefined {
+  const [state, setState] = useState<{ ref: string | null; uri: string | null | undefined }>(() => ({
+    ref,
+    uri: ref === null ? null : (cachedPicture(ref) ?? undefined),
+  }));
+
+  useEffect(() => {
+    if (ref === null) return;
+    const have = cachedPicture(ref);
+    if (have !== null) {
+      setState({ ref, uri: have });
+      return;
+    }
+    let current = true;
+    setState({ ref, uri: undefined });
+    void fetchPicture(ref).then((uri) => {
+      if (current) setState({ ref, uri });
+    });
+    return () => {
+      current = false;
+    };
+  }, [ref]);
+
+  if (ref === null) return null;
+  // The state still describes the last reference for one render after a change.
+  return state.ref === ref ? state.uri : (cachedPicture(ref) ?? undefined);
 }
 
 /** Shown where a cover would be, when there is not one yet. */

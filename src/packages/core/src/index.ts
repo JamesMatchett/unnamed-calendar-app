@@ -12,6 +12,7 @@ export * from "./ids.js";
 export * from "./time.js";
 export * from "./keys.js";
 export * from "./entities.js";
+export * from "./pictures.js";
 export * from "./membership.js";
 export * from "./rsvp.js";
 export * from "./notifications.js";

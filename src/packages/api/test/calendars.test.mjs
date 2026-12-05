@@ -143,10 +143,24 @@ test("a cover that is a path on one phone is not stored", async () => {
   assert.equal(edited.ok, true);
   assert.equal(edited.calendar.coverImageUrl, undefined);
 
-  const real = await editCalendar(
-    TABLE, TRIP, JAMES, { coverImage: "https://example.com/a.jpg", version: 2 }, NOW, db,
+  const bundled = await editCalendar(TABLE, TRIP, JAMES, { coverImage: "beach", version: 2 }, NOW, db);
+  assert.equal(bundled.calendar.coverImageUrl, "beach");
+});
+
+test("a web address is refused as a cover", async () => {
+  // It would have every member's phone fetch from a server one owner chose.
+  await createCalendar(
+    TABLE, TRIP, JAMES, "James", { ...NEW, coverImage: "https://example.com/a.jpg" }, NOW, db,
   );
-  assert.equal(real.calendar.coverImageUrl, "https://example.com/a.jpg");
+  const made = await accessTo(TABLE, TRIP, JAMES, db);
+  assert.equal(made.calendar.coverImageUrl, undefined);
+
+  const edited = await editCalendar(
+    TABLE, TRIP, JAMES, { coverImage: "https://example.com/a.jpg", version: 1 }, NOW, db,
+  );
+  assert.equal(edited.ok, false);
+  assert.equal(edited.status, 400);
+  assert.equal((await accessTo(TABLE, TRIP, JAMES, db)).calendar.version, 1);
 });
 
 test("a retry finishes a create that stopped halfway", async () => {

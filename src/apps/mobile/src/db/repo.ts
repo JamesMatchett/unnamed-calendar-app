@@ -732,10 +732,11 @@ export function createCalendar(input: NewCalendar): string {
  * The cover as the server should hear it.
  *
  * A picture picked from the library is a path into this phone's storage until
- * uploads exist (§3.4). It stays in the local row, where it works, and is left
- * out of what is sent: nobody else could open it, and neither could this phone
- * after a reinstall. Undefined, not null, so the key is absent rather than
- * read as "remove the cover".
+ * the sync has uploaded it (§3.4). It stays in the local row, where it works,
+ * and is left out of what is sent: nobody else could open it. The sync swaps
+ * it for a reference once the picture is up, and the reference is what is
+ * sent. Undefined, not null, so the key is absent rather than read as "remove
+ * the cover".
  */
 function sendableCover(value: string | null | undefined): string | null | undefined {
   return typeof value === "string" && isDeviceOnlyCover(value) ? undefined : value;
@@ -1126,8 +1127,8 @@ export interface NewEvent {
   ticketsRequired: boolean;
   ticketUrl?: string | null;
   /**
-   * A picture for the event. Local file URI for now: uploading it is the
-   * server's job (§3.4), and the client only remembers which one was chosen.
+   * A picture for the event. A file on this phone and nowhere else: covers
+   * are uploaded (§3.4), event photos are not yet.
    */
   imageKey?: string | null;
 }
@@ -1909,7 +1910,7 @@ export interface Profile {
   handle: string;
   displayName: string;
   email: string | null;
-  /** Local file URI until there is somewhere to upload it (§3.4). */
+  /** A file on this phone and nowhere else: profile pictures are not uploaded yet (§3.4). */
   avatar: string | null;
   /** Who can find me by handle, name or email when they search (§7.2). */
   discoverable: boolean;

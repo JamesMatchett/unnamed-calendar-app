@@ -9,13 +9,16 @@ import type {
 
 import { Alert } from "react-native";
 
+import { isDeviceOnlyCover } from "@calder/core";
+
 import { call, profile, type ApiFailure, type Method } from "@/lib/api";
 import { getIdToken, uidFromToken } from "@/lib/auth";
+import { pickedFile, uploadCover } from "@/lib/pictures";
 import { loadSession } from "@/lib/session";
 
 import { applyCalendar, applyChanges, applyItem, applyMembership } from "./apply";
 import { getDb, notifyChanged } from "./client";
-import { knownIdentity, setIdentity, updateProfile } from "./repo";
+import { knownIdentity, setIdentity, updateCalendar, updateProfile } from "./repo";
 import { adoptOwnPlansId } from "./seed";
 
 /**
@@ -133,8 +136,25 @@ async function run(): Promise<SyncResult> {
   const uid = uidFromToken(token);
   if (uid !== null) adoptOwnPlansId(db, uid);
 
-  const pushed = await push(db, token);
+  let pushed = await push(db, token);
   if (pushed.refused !== null) await handleRefused(db, token, pushed.refused);
+
+  // Covers picked on this phone go up between the push and the pull. After the
+  // push, because a calendar has to exist on the server before anything can
+  // be uploaded to it, and a new one's create has only just gone. Each upload
+  // queues the edit that sets it as the cover, so the queue is drained once
+  // more to send those. Not at all if the first drain stopped: the server is
+  // unreachable or the session is stale, and an upload would only fail too.
+  if (pushed.stopped === null && (await uploadCovers(db, token)) > 0) {
+    const again = await push(db, token);
+    pushed = {
+      count: pushed.count + again.count,
+      failed: pushed.failed ?? again.failed,
+      stopped: again.stopped,
+      refused: null,
+    };
+  }
+
   const pulled = pushed.stopped === "unauthenticated" ? { applied: 0, failed: null } : await pull(db, token);
 
   const failed = pushed.failed ?? pulled.failed;
@@ -158,6 +178,72 @@ async function run(): Promise<SyncResult> {
     signedIn: pushed.stopped !== "unauthenticated",
     failed,
   };
+}
+
+// --- covers ----------------------------------------------------------------
+
+/**
+ * Upload every cover that is still a file on this phone. Returns how many went.
+ *
+ * There is no list of uploads waiting. A calendar whose cover is a local path
+ * IS one waiting: the path is swapped for a reference the moment the upload
+ * succeeds, so whatever still holds a path has not been sent. That survives
+ * the app being killed halfway with nothing to reconcile.
+ *
+ * Calendars whose create is still queued are left for next time, since the
+ * server will not sign an upload for a calendar it has not heard of.
+ */
+async function uploadCovers(db: ReturnType<typeof getDb>, token: string): Promise<number> {
+  const rows = db
+    .getAllSync<{ calendar_id: string; cover_image: string }>(
+      `SELECT c.calendar_id, c.cover_image FROM calendars c
+        WHERE c.status = 'active' AND c.cover_image IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM mutation_queue q WHERE q.mutation_id = 'create:' || c.calendar_id
+          )`,
+    )
+    .filter((row) => isDeviceOnlyCover(row.cover_image));
+
+  // Only if the row still holds the path this was started with: the person
+  // may have picked another picture, or removed it, while this one was going.
+  const forget = (row: { calendar_id: string; cover_image: string }): void => {
+    db.runSync("UPDATE calendars SET cover_image = NULL WHERE calendar_id = ? AND cover_image = ?", [
+      row.calendar_id,
+      row.cover_image,
+    ]);
+  };
+
+  let sent = 0;
+  for (const row of rows) {
+    const file = pickedFile(row.cover_image);
+    if (file === null) {
+      // The picture is gone from this phone, so there is nothing to send and
+      // nothing to show. Cleared, so the server's cover is taken again.
+      forget(row);
+      continue;
+    }
+
+    const outcome = await uploadCover(row.calendar_id, file, token);
+    if (outcome.kind === "later") break;
+    if (outcome.kind === "refused") {
+      // Not an owner, or not a picture the server will take. Asking again
+      // would be the same answer on every sync for ever.
+      if (__DEV__) console.warn(`[sync] cover refused for ${row.calendar_id}: ${outcome.detail}`);
+      forget(row);
+      continue;
+    }
+
+    const still = db.getFirstSync<{ cover_image: string | null }>(
+      "SELECT cover_image FROM calendars WHERE calendar_id = ?",
+      [row.calendar_id],
+    );
+    if (still?.cover_image !== row.cover_image) continue;
+    // The ordinary settings write: the row takes the reference and the edit
+    // that tells the server is queued behind it.
+    updateCalendar(row.calendar_id, { coverImage: outcome.ref });
+    sent += 1;
+  }
+  return sent;
 }
 
 // --- push ------------------------------------------------------------------

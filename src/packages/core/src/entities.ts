@@ -5,6 +5,7 @@
  * writer both need to know what they are looking at without parsing keys.
  */
 
+import { looksLikePictureRef, parsePictureRef } from "./pictures.js";
 import type {
   ArtistId,
   CalendarId,
@@ -518,11 +519,29 @@ export function canEditEvent(input: {
  * Whether a cover value only means something on the phone that chose it.
  *
  * A picture picked from the library is a path into that phone's own storage
- * until uploads exist (§3.4). Sent to the server it is a string no other
- * member can open, and one this phone cannot open either after a reinstall. A
- * bundled cover's key and an https URL are the two values that travel.
+ * until it has been uploaded (§3.4). Sent to the server it is a string no
+ * other member can open, and one this phone cannot open either after a
+ * reinstall. What the server keeps is narrower still, a bundled cover's key or
+ * an uploaded picture's reference, and that rule is the server's (isStorableCover).
  */
 export function isDeviceOnlyCover(value: string): boolean {
   if (value.startsWith("/")) return true;
+  if (looksLikePictureRef(value)) return false;
   return /^[a-z][a-z0-9+.-]*:/i.test(value) && !/^https:\/\//i.test(value);
+}
+
+/**
+ * Whether the server will keep a value as a calendar's cover.
+ *
+ * A bundled cover's key, or the reference of a picture uploaded to THIS
+ * calendar. Nothing else: not a path on a phone, and not a web address, which
+ * would have every member's phone fetch a picture from wherever one owner
+ * chose and tell that server who opened the calendar and when.
+ *
+ * Whether the referenced picture exists and is a picture is not answered
+ * here. That needs the bucket, and is the API's to ask.
+ */
+export function isStorableCover(value: string, calendarId: string): boolean {
+  if (looksLikePictureRef(value)) return parsePictureRef(value)?.calendarId === calendarId;
+  return /^[a-z0-9][a-z0-9_-]{0,39}$/.test(value);
 }
