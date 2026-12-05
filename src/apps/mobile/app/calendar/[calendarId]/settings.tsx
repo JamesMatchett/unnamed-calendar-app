@@ -4,12 +4,12 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { useState } from "react";
 import { Alert, Platform, Pressable, ScrollView, Text, View } from "react-native";
 
-import type { TravelMode } from "@calder/core";
+import type { DateRange, RangeField, TravelMode } from "@calder/core";
 import { zonedWallToUtc } from "@calder/core";
 
 import { Cover, CoverPlaceholder } from "@/components/Cover";
 import { PersonRowItem } from "@/components/PersonRowItem";
-import { TripDatePicker } from "@/components/TripDatePicker";
+import { RangeCalendar, TripDatePicker } from "@/components/TripDatePicker";
 import {
   TRAVEL_LABEL,
   TravelDirectionPicker,
@@ -17,7 +17,7 @@ import {
 } from "@/components/TravelMode";
 import { SearchBar } from "@/components/SearchBar";
 import { Field, RowButton, TextField, ToggleRow } from "@/components/form";
-import { Card, EmptyState, Muted } from "@/components/ui";
+import { Card, EmptyState, Group, Muted } from "@/components/ui";
 import {
   getCalendar,
   getInviteLink,
@@ -357,6 +357,84 @@ function YourTrip({
   );
 }
 
+const prettyDay = (day: string) =>
+  new Date(`${day}T12:00:00.000Z`).toLocaleDateString("en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+
+/**
+ * When a dated calendar starts and ends.
+ *
+ * The same two rows and one grid as the create screen. Saved with a link, as
+ * the name is, and not on every tap: moving both ends is several taps, and
+ * each one saved would be a write to everybody for a range nobody meant.
+ *
+ * Nothing else moves with the dates. An event or an arrival that now falls
+ * outside them stays where it was.
+ */
+function CalendarDates({
+  calendarId,
+  stored,
+  tz,
+}: {
+  calendarId: string;
+  stored: DateRange;
+  tz: string;
+}) {
+  const t = useTheme();
+  const [range, setRange] = useState<DateRange>(stored);
+  const [picking, setPicking] = useState<RangeField | null>(null);
+  const changed = range.start !== stored.start || range.end !== stored.end;
+
+  return (
+    <View style={{ gap: space.sm }}>
+      <Text style={{ ...type.label, color: t.color.textMuted }}>Dates</Text>
+      <Group>
+        <RowButton
+          bare
+          label="Starts"
+          value={prettyDay(range.start)}
+          active={picking === "start"}
+          onPress={() => setPicking(picking === "start" ? null : "start")}
+        />
+        <RowButton
+          bare
+          label="Ends"
+          value={prettyDay(range.end)}
+          active={picking === "end"}
+          onPress={() => setPicking(picking === "end" ? null : "end")}
+        />
+      </Group>
+
+      {picking ? (
+        <RangeCalendar
+          range={range}
+          editing={picking}
+          tz={tz}
+          onChange={(next) => {
+            setRange(next.range);
+            setPicking(next.editing);
+          }}
+        />
+      ) : null}
+
+      {changed ? (
+        <Pressable
+          onPress={() => {
+            updateCalendar(calendarId, { startDate: range.start, endDate: range.end });
+            setPicking(null);
+          }}
+          accessibilityRole="button"
+        >
+          <Text style={{ ...type.caption, color: t.color.accent }}>Save dates</Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
 /**
  * Everything that changes the calendar for everyone else. Owners only, and
  * grouped so that "who can get in" reads as one decision rather than three
@@ -549,6 +627,18 @@ function OwnerControls({
           </Pressable>
         ) : null}
       </View>
+
+      {calendar.mode === "bounded" && calendar.start_date && calendar.end_date ? (
+        // Keyed on the stored dates, so a change that arrives from another
+        // owner replaces what is shown here and is not offered back as an
+        // unsaved edit.
+        <CalendarDates
+          key={`${calendar.start_date}|${calendar.end_date}`}
+          calendarId={calendarId}
+          stored={{ start: calendar.start_date, end: calendar.end_date }}
+          tz={calendar.default_tz}
+        />
+      ) : null}
 
       <View style={{ gap: space.sm }}>
         <Text style={{ ...type.label, color: t.color.textMuted }}>Who can get in</Text>

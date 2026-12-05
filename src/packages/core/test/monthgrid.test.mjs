@@ -6,6 +6,7 @@ import {
   dayAtPoint,
   daysBetween,
   isBackwards,
+  isIsoDate,
   monthWeeks,
   moveEndpoint,
   positionIn,
@@ -171,4 +172,21 @@ test("a range can span months and years", () => {
   const next = applyRangeTap({ start: "2026-12-28", end: "2026-12-29" }, "end", "2027-01-03");
   assert.deepEqual(next.range, { start: "2026-12-28", end: "2027-01-03" });
   assert.equal(daysBetween("2026-12-28", "2027-01-03"), 6);
+});
+
+// --- what the server will store ---------------------------------------------
+
+test("a date is a real day written YYYY-MM-DD, and nothing else", () => {
+  assert.equal(isIsoDate("2026-12-05"), true);
+  assert.equal(isIsoDate("2028-02-29"), true, "a leap day");
+
+  // The shape is right and the day does not exist. Dates are compared as
+  // strings, so one of these stored would sort after every real day in February.
+  assert.equal(isIsoDate("2026-02-30"), false);
+  assert.equal(isIsoDate("2027-02-29"), false);
+  assert.equal(isIsoDate("2026-13-01"), false);
+
+  for (const not of ["2026-12-5", "05/12/2026", "2026-12-05T00:00:00Z", "", null, undefined, 20261205]) {
+    assert.equal(isIsoDate(not), false, String(not));
+  }
 });

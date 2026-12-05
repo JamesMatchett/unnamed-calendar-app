@@ -111,6 +111,19 @@ export function applyRangeTap(
 export const isBackwards = (range: DateRange): boolean => range.end < range.start;
 
 /**
+ * A real day, written YYYY-MM-DD.
+ *
+ * The shape alone is not enough: 2026-02-30 has the shape. Dates are compared
+ * as strings everywhere here, which only works if every one of them is a day
+ * that exists, so the server checks before it stores one.
+ */
+export function isIsoDate(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const day = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(day.getTime()) && day.toISOString().slice(0, 10) === value;
+}
+
+/**
  * Which day is under a point, for dragging an end across the grid.
  *
  * The arithmetic rather than a measurement per cell: forty-two views each
