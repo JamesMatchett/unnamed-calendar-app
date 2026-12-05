@@ -371,7 +371,16 @@ export default function EditEventScreen() {
             accessibilityLabel={imageKey ? "Change the picture" : "Choose a picture"}
           >
             {imageKey ? (
-              <Cover value={imageKey} height={110} />
+              <Cover
+                value={imageKey}
+                height={110}
+                // A photo picked under an older build can be gone from this
+                // phone. Without this the picture drew as nothing, and it is
+                // the only thing here to tap to choose another.
+                fallback={
+                  <CoverPlaceholder label="Picture not found. Choose another" height={110} />
+                }
+              />
             ) : (
               <CoverPlaceholder label="Choose a picture" height={110} />
             )}
