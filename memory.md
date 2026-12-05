@@ -21,38 +21,38 @@ is from that verified set unless it says "unverified". The evidence, with file a
 each, is in `testflight-audit.md` beside this file. Still to do, in "Audit not finished" at
 the end: three areas never read and two read but not re-checked.
 
-**Where this stands on 5 December 2026 (00:02 UTC), and what happens next.** The AWS
-account had been closed for non-payment (suspended 4 November), was paid and reopened on
-the evening of 4 December, and services are coming back one at a time. Looked at from
-inside the dev account, read-only:
+**Where this stands on 5 December 2026 (00:10 UTC): dev is back.** The AWS account had
+been closed for non-payment (suspended 4 November). It was paid and reopened on the evening
+of 4 December, and AWS brought the services back one at a time over about an hour. An
+early look found the hosted zones missing and the domain on hold; both righted themselves
+without anything being rebuilt.
 
 | Thing | State |
 |---|---|
-| Cognito pool `eu-west-2_hW9vzNDbG` | Survived and live again: one user, the Apple provider, both app clients, the hosted domain |
-| The three Lambdas | Survived, active |
-| HTTP API `uu2ewp3iii` | Exists with its 16 routes and stage, but still answers 404 and its custom-domain call is refused. Not reactivated yet, or needs a look |
-| Terraform state bucket and state | Survived, last written 25 October |
-| ACM certificate, CI roles, GitHub OIDC provider, SSM Apple parameters, failures queue, logs, the table's KMS key | Survived |
-| DynamoDB table `calder-dev-main` | **Archived** on 11 November because its key was unreachable from 4 November. Unusable and cannot be un-archived. Its 23 items are in an automatic backup, `calder-dev-main$ArchivedTableBackup`, which is available |
-| Change-log event source mapping | Disabled; it points at the archived table's stream |
-| Hosted zone `dev.calandder.com` | **Gone.** Terraform recreates it, with new name servers |
-| Hosted zone `calandder.com` (account 782419648211, made by hand) | **Gone** |
-| The domain registration | Still owned, to September 2027, but on `clientHold` since 4 December 20:10 UTC, with the owner's other `.com`. Nothing under it resolves until the hold lifts |
+| `https://api.dev.calandder.com/v1/health` | 200, at commit `035e1f0`. `/v1/config` returns the client id and `SignInWithApple` |
+| Domain registration | `ok` again. It was on `clientHold` from 4 December 20:10 UTC to 5 December 00:02 UTC, an account-level hold lifted by AWS |
+| Hosted zones `calandder.com` and `dev.calandder.com` | Restored by AWS with the same ids and name servers |
+| Cognito pool, Lambdas, API, certificate, CI roles, SSM parameters, Terraform state | Survived |
+| DynamoDB table `calder-dev-main` | Had been archived on 11 November (its key was unreachable from the 4th), which cannot be undone in place. Deleted and restored from the backup DynamoDB took when archiving: 23 items, checked identical. The backup `calder-dev-main$ArchivedTableBackup` is still there |
+| Change-log event source mapping | Still disabled, pointing at the old table's stream |
+
+A restore does not bring back the table's stream, point-in-time recovery, TTL or tags.
+Terraform puts those back and replaces the mapping, so **until the next apply, writes are
+stored but the change feed does not move**, which means sync between phones does not work.
 
 In order:
 
-1. Confirm nothing is still due in Billing, and open an Account and billing case with AWS
-   Support asking for the `clientHold` to be lifted and whether the zones are restored.
-2. Check the API again once reactivation has had its 24 hours.
-3. The table: delete the archived one and restore the backup under the same name (keeps
-   the one real account and its calendars, which still match the surviving pool), or let
-   Terraform make an empty one. Then apply, which puts the stream and the mapping back.
-4. Recreate the `calandder.com` zone by hand, point the registration at its name servers,
-   apply Terraform for the dev zone, and delegate `dev` to the new dev zone's servers.
-5. Merge PR #16. CI applies the profile routes. Check `/v1/health` is 200.
-6. Build for TestFlight: the `testflight` profile, `usesAppleSignIn`, EAS login and init,
+1. Read the fresh `plan (dev)` on PR #16, then merge it. CI applies: the table settings,
+   the mapping, and the profile routes. Check `/v1/health` reports the new commit.
+2. On a phone: sign in, make an event, see it arrive. Then the reinstall check for the
+   profile work.
+3. Build for TestFlight: the `testflight` profile, `usesAppleSignIn`, EAS login and init,
    the App Store Connect record, a local Release build first (rest of T0).
-7. Then the join route (T1), or testers can sign in and do nothing together.
+4. Then the join route (T1), or testers can sign in and do nothing together.
+5. So this cannot happen unnoticed again: a billing alarm and an uptime check (T3).
+
+A Mac that looked the domain up while it was on hold may answer "could not resolve host"
+for a while. `sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder` clears it.
 
 Tiers, in the order to work them:
 
@@ -70,7 +70,8 @@ registrar, a decision).
 
 Do these in order. The first one may be urgent for a different reason: data.
 
-- [ ] **Dev is down, and it is more than DNS.** (You) On 30 November all of these failed
+- [x] **Dev is down, and it is more than DNS.** (You) Fixed 5 December: see the table at
+      the top of this section. What follows is the history. Originally: On 30 November all of these failed
       together: both Route 53 zones answer REFUSED (the apex, and `dev.calandder.com` on
       `ns-1227.awsdns-25.org`); the API's own URL
       `https://uu2ewp3iii.execute-api.eu-west-2.amazonaws.com/v1/health` answers 404; the
@@ -84,8 +85,7 @@ Do these in order. The first one may be urgent for a different reason: data.
       the pool and the state bucket. The domain registration itself is fine (expires
       3 September 2027).
       Confirmed on 4 December: the account was closed for non-payment and has been
-      reopened. What survived is in the table at the top of this section, and the rest
-      of this item is the history of the diagnosis.
+      reopened.
       Re-checked 3 December: unchanged. The registration was looked up and was healthy
       then (status `ok`, registrar is Amazon), so it does not need re-registering. It went
       to `clientHold` the next day, which is an account-level hold, not email verification:
