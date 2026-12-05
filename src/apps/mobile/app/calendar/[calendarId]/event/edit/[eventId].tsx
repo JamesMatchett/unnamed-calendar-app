@@ -71,9 +71,11 @@ const WHEN_OPTIONS: { value: When; label: string }[] = [
 export default function EditEventScreen() {
   const t = useTheme();
   const router = useRouter();
-  const { calendarId, eventId } = useLocalSearchParams<{
+  const { calendarId, eventId, when } = useLocalSearchParams<{
     calendarId: string;
     eventId: string;
+    /** "time" when they came here to set the time of an event that has none. */
+    when?: string;
   }>();
 
   const event = useQuery(`event:${eventId}`, () => getEvent(eventId));
@@ -85,8 +87,13 @@ export default function EditEventScreen() {
 
   const [title, setTitle] = useState(event?.title ?? "");
   const [description, setDescription] = useState(event?.description ?? "");
+  // Somebody who tapped "Set the time" gets the time to set. An event with no
+  // time otherwise opens on Poll, which shows no time row and reads as a poll
+  // already running, when the poll is the thing they are leaving behind.
   const [precision, setPrecision] = useState<Precision>(
-    (event?.precision as Precision) ?? "datetime",
+    when === "time" && event?.precision === "tbc"
+      ? "datetime"
+      : ((event?.precision as Precision) ?? "datetime"),
   );
   const [date, setDate] = useState(
     event?.local_wall?.slice(0, 10) ?? new Date().toISOString().slice(0, 10),
@@ -151,12 +158,20 @@ export default function EditEventScreen() {
     const asking = precision === "tbc";
     if (asking && event.scheduling_mode === "fixed") {
       startPoll(event.event_id, openSuggestions ? "open" : "proposed");
-      proposeSlot(event.event_id, {
-        startUtc: zonedWallToUtc(wall, tz),
-        tz,
-        localWall: wall,
-        precision: "datetime",
-      });
+      // Seeded with the time the event had, which the form still holds though
+      // the row for it is hidden. It used to be noon on that date, a time
+      // nobody chose, and on a poll being reopened that put a second option
+      // beside the one already settled on. An event that never had a time
+      // has nothing worth seeding.
+      if (event.precision !== "tbc") {
+        const had = `${date}T${time}:00`;
+        proposeSlot(event.event_id, {
+          startUtc: zonedWallToUtc(had, tz),
+          tz,
+          localWall: had,
+          precision: "datetime",
+        });
+      }
     } else if (asking) {
       startPoll(event.event_id, openSuggestions ? "open" : "proposed");
     } else if (event.scheduling_mode !== "fixed") {
