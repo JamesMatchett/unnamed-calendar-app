@@ -222,6 +222,13 @@ export interface EventItem extends BaseItem {
   readonly location?: EventLocation;
   readonly ticketsRequired: boolean;
   readonly ticketUrl?: string;
+  /**
+   * The event's photo: an uploaded picture's reference, `pic:{calendarId}/…`,
+   * or a bundled picture's key. The same two things a calendar's cover may be
+   * (isStorableCover), set by whoever may edit the event, and read by members
+   * through a link the API signs (§3.4). Never a path on somebody's phone.
+   */
+  readonly imageKey?: string;
   /** Set by the author. False still permits owners to edit directly (§8.1). */
   readonly allowSuggestions: boolean;
   /** Cancel precedes delete; delete is unavailable while active (§8.2). */
@@ -517,6 +524,7 @@ export function canEditEvent(input: {
 
 /**
  * Whether a cover value only means something on the phone that chose it.
+ * An event's photo is held to the same rule, and so is what follows.
  *
  * A picture picked from the library is a path into that phone's own storage
  * until it has been uploaded (§3.4). Sent to the server it is a string no
