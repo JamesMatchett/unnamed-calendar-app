@@ -732,10 +732,11 @@ export function createCalendar(input: NewCalendar): string {
  * The cover as the server should hear it.
  *
  * A picture picked from the library is a path into this phone's storage until
- * uploads exist (§3.4). It stays in the local row, where it works, and is left
- * out of what is sent: nobody else could open it, and neither could this phone
- * after a reinstall. Undefined, not null, so the key is absent rather than
- * read as "remove the cover".
+ * the sync has uploaded it (§3.4). It stays in the local row, where it works,
+ * and is left out of what is sent: nobody else could open it. The sync swaps
+ * it for a reference once the picture is up, and the reference is what is
+ * sent. Undefined, not null, so the key is absent rather than read as "remove
+ * the cover".
  */
 function sendableCover(value: string | null | undefined): string | null | undefined {
   return typeof value === "string" && isDeviceOnlyCover(value) ? undefined : value;
@@ -981,6 +982,25 @@ function queueCalendarWrite(
   if (sendableCover(patch.coverImage) === undefined) delete edit["coverImage"];
   if (Object.keys(edit).length === 0) return;
 
+  // One row per calendar, so an edit made while another is still waiting has
+  // to carry that one's changes with it. Replacing the row outright sent only
+  // the newest change, and the server's reply then put the older one back as
+  // it was: rename a calendar offline, turn on a setting, and the name was
+  // lost. It mattered less before a cover took a moment to send. The version
+  // stays the waiting row's, which is the one the server last confirmed.
+  const waiting = db.getFirstSync<{ body: string }>(
+    "SELECT body FROM mutation_queue WHERE mutation_id = ?",
+    [`calendar-edit:${calendarId}`],
+  );
+  let unsent: Record<string, unknown> = {};
+  if (waiting) {
+    try {
+      unsent = JSON.parse(waiting.body) as Record<string, unknown>;
+    } catch {
+      unsent = {};
+    }
+  }
+
   db.runSync(
     `INSERT OR REPLACE INTO mutation_queue (mutation_id, calendar_id, method, path, body, queued_at)
      VALUES (?,?, 'PATCH', ?, ?, ?)`,
@@ -988,7 +1008,7 @@ function queueCalendarWrite(
       `calendar-edit:${calendarId}`,
       calendarId,
       `/v1/calendars/${calendarId}`,
-      JSON.stringify({ ...edit, version: row.version }),
+      JSON.stringify({ version: row.version, ...unsent, ...edit }),
       new Date().toISOString(),
     ],
   );
@@ -1126,8 +1146,8 @@ export interface NewEvent {
   ticketsRequired: boolean;
   ticketUrl?: string | null;
   /**
-   * A picture for the event. Local file URI for now: uploading it is the
-   * server's job (§3.4), and the client only remembers which one was chosen.
+   * A picture for the event. A file on this phone and nowhere else: covers
+   * are uploaded (§3.4), event photos are not yet.
    */
   imageKey?: string | null;
 }
@@ -1909,7 +1929,7 @@ export interface Profile {
   handle: string;
   displayName: string;
   email: string | null;
-  /** Local file URI until there is somewhere to upload it (§3.4). */
+  /** A file on this phone and nowhere else: profile pictures are not uploaded yet (§3.4). */
   avatar: string | null;
   /** Who can find me by handle, name or email when they search (§7.2). */
   discoverable: boolean;

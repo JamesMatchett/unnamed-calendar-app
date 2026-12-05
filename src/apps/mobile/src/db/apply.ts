@@ -35,6 +35,17 @@ export function applyCalendar(db: SQLite.SQLiteDatabase, item: CalendarItem): vo
       ? item.coverImageUrl
       : null;
 
+  // A cover picked on this phone and not yet uploaded is a local path, and it
+  // is the newer answer: the server cannot know about it until the upload has
+  // happened, so nothing the server says about the cover replaces it. Once it
+  // is uploaded the row holds a reference like everybody else's, and from
+  // then on the server's word is taken, including "there is no cover".
+  const local = db.getFirstSync<{ cover_image: string | null }>(
+    "SELECT cover_image FROM calendars WHERE calendar_id = ?",
+    [item.calendarId],
+  )?.cover_image;
+  const awaitingUpload = typeof local === "string" && isDeviceOnlyCover(local);
+
   db.runSync(
     `INSERT INTO calendars (calendar_id, name, description, mode, start_date, end_date,
        default_tz, collect_availability, travel_mode, cover_image, require_approval,
@@ -53,9 +64,7 @@ export function applyCalendar(db: SQLite.SQLiteDatabase, item: CalendarItem): vo
        default_tz = excluded.default_tz,
        collect_availability = excluded.collect_availability,
        travel_mode = excluded.travel_mode,
-       -- A cover chosen on this phone is a local file until uploads exist
-       -- (§3.4); the server has nothing better to say about it yet.
-       cover_image = COALESCE(excluded.cover_image, calendars.cover_image),
+       ${awaitingUpload ? "" : "cover_image = excluded.cover_image,"}
        require_approval = excluded.require_approval,
        allow_member_invites = excluded.allow_member_invites,
        allow_member_events = excluded.allow_member_events,

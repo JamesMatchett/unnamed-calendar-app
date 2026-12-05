@@ -18,6 +18,7 @@ import type {
   CalendarItem,
   Instant,
   MembershipItem,
+  PictureRef,
   UserId,
 } from "@calder/core";
 import {
@@ -30,6 +31,10 @@ import {
   calendarPk,
   daysFromNow,
   isDeviceOnlyCover,
+  isStorableCover,
+  looksLikePictureRef,
+  parsePictureRef,
+  pictureKey,
   isOwnPlansCalendarId,
   isOwner,
   ownPlansCalendarId,
@@ -45,6 +50,7 @@ import {
 
 import { accessTo } from "./access.js";
 import { client } from "./db.js";
+import { type PictureStore, acceptUpload, s3Pictures } from "./pictures.js";
 
 /** ConditionExpression failures arrive as this, and are ordinary here. */
 const isConditionFailure = (cause: unknown): boolean =>
@@ -106,11 +112,16 @@ export async function createCalendar(
     return { ok: false, status: 409, detail: "that calendar id belongs to another account" };
   }
 
-  // A path into one phone's storage is dropped rather than refused: the build
-  // already on testers' phones sends one with every picked cover, and losing
-  // the whole calendar over a picture nobody else could have opened is worse.
+  // Only a bundled cover's key is kept on a create. A path into one phone's
+  // storage is dropped rather than refused: the build already on testers'
+  // phones sends one with every picked cover, and losing the whole calendar
+  // over a picture nobody else could have opened is worse. An uploaded
+  // picture's reference is dropped too, because there cannot be one yet: an
+  // upload is only signed for a calendar that exists, and is set by an edit.
   const cover =
-    typeof input.coverImage === "string" && !isDeviceOnlyCover(input.coverImage)
+    typeof input.coverImage === "string" &&
+    !looksLikePictureRef(input.coverImage) &&
+    isStorableCover(input.coverImage, calendarId)
       ? input.coverImage
       : undefined;
 
@@ -270,7 +281,7 @@ export async function listCalendars(
 
 export type EditResult =
   | { readonly ok: true; readonly calendar: CalendarItem }
-  | { readonly ok: false; readonly status: 404 | 403 | 409; readonly detail: string };
+  | { readonly ok: false; readonly status: 400 | 404 | 403 | 409; readonly detail: string };
 
 /** The settings an owner may change after the fact. */
 export interface CalendarEdit {
@@ -311,6 +322,7 @@ export async function editCalendar(
   edit: CalendarEdit,
   now: Instant,
   db: DynamoDBDocumentClient = client(),
+  pictures: PictureStore = s3Pictures,
 ): Promise<EditResult> {
   const access = await accessTo(table, calendarId, actor, db);
   if (!access.ok) return { ok: false, status: 404, detail: access.detail };
@@ -335,11 +347,31 @@ export async function editCalendar(
     ":actor": actor,
   };
 
+  // A picture this edit took in. If the edit then fails, nothing points at it.
+  let accepted: PictureRef | null = null;
+
   for (const [field, attribute] of Object.entries(EDITABLE)) {
     const value = edit[field as keyof typeof EDITABLE];
     if (value === undefined) continue;
-    // Dropped, as on create: a path into one phone's storage is not a cover.
-    if (field === "coverImage" && typeof value === "string" && isDeviceOnlyCover(value)) continue;
+    if (field === "coverImage" && typeof value === "string") {
+      // Dropped, as on create: a path into one phone's storage is not a cover.
+      if (isDeviceOnlyCover(value)) continue;
+      // Refused, not dropped. Nothing in the field sends a web address or
+      // another calendar's picture, so one arriving is somebody trying it.
+      if (!isStorableCover(value, calendarId)) {
+        return { ok: false, status: 400, detail: "that cannot be used as this calendar's cover" };
+      }
+      // The moment a picture starts to matter: until a calendar points at it
+      // nobody can fetch it. So this is where the upload is taken in and has
+      // to be what it says it is. Not for the cover the calendar already has:
+      // that was taken in when it was set, and its upload is long gone.
+      const ref = parsePictureRef(value);
+      if (ref !== null && value !== access.calendar.coverImageUrl) {
+        const taken = await acceptUpload(ref, pictures);
+        if (!taken.ok) return { ok: false, status: 400, detail: taken.detail };
+        accepted = ref;
+      }
+    }
     sets.push(`#${attribute} = :${attribute}`);
     names[`#${attribute}`] = attribute;
     values[`:${attribute}`] = value;
@@ -357,8 +389,23 @@ export async function editCalendar(
         ReturnValues: "ALL_NEW",
       }),
     );
-    return { ok: true, calendar: done.Attributes as CalendarItem };
+    const calendar = done.Attributes as CalendarItem;
+
+    // The picture this edit replaced or removed. Nothing points at it now, so
+    // no member can fetch it, but it would sit in the bucket for ever. Best
+    // effort: the edit has happened, and a failed tidy-up must not undo it.
+    const before = parsePictureRef(access.calendar.coverImageUrl);
+    if (
+      before !== null &&
+      before.calendarId === calendarId &&
+      calendar.coverImageUrl !== access.calendar.coverImageUrl
+    ) {
+      await pictures.remove(pictureKey(before)).catch(() => undefined);
+    }
+    return { ok: true, calendar };
   } catch (cause) {
+    // The picture was taken in for an edit that did not happen.
+    if (accepted !== null) await pictures.remove(pictureKey(accepted)).catch(() => undefined);
     if (!isConditionFailure(cause)) throw cause;
     // Somebody else got there first. 409 rather than an overwrite, and the
     // client re-syncs and re-applies rather than being told it succeeded.

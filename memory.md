@@ -220,15 +220,26 @@ the tester build; wiring it is the slow fix.
 Found on the first phone run, 5 December:
 
 - [ ] **A calendar's cover picture is gone after a reinstall, and nobody else ever sees
-      it.** Half done. The picker returns a `file://` path inside the app's own folder
-      (`src/apps/mobile/src/lib/pickImage.ts`), and that path was queued and stored by the
-      server as `coverImageUrl`. Now the phone does not send it, the server does not keep
-      one if sent (build 1 still sends them), the phone ignores the ones stored before
-      (`isDeviceOnlyCover` in core), and a picture that will not load is drawn as no
-      picture, not an empty box. What is left is the real fix: upload it (Architecture.md
-      §3.4 is not built). Until then a cover stays on the phone that picked it, and is lost
-      on reinstall. An app update moves the app's folder too, so it probably goes then as
-      well (not tested).
+      it.** Built, applied to dev, seen on the simulator, not yet seen on a phone. Covers
+      are now uploaded (Architecture.md §3.4): the picker shrinks a picture to 1600 px as a
+      JPEG, the sync sends it to a private bucket through a form the API signs, and the
+      calendar stores a reference `pic:{calendarId}/{id}.jpg`. Only members of the calendar
+      are handed a link to read it. The bucket and the API function's permission to use it
+      (IAM, which CI cannot write) were applied to dev from a laptop on 5 December; staging
+      and prod will need the same. Seen on the simulator against dev: a picked picture
+      arrives under `cal/`, a second pick removes the first from the bucket, a relaunch
+      with the phone's copy deleted fetches it again, and the object answers 403 to a plain
+      request. To finish: a new build, then check on two phones, above all that a second
+      member sees the cover and a non-member is refused (that is only tested against a
+      fake bucket). Left out: event photos and the profile picture still stay on the phone
+      that picked them; pictures of a deleted calendar are not removed from the bucket; a
+      replaced cover's copy stays in the phone's cache folder until iOS clears it.
+- [ ] **A deleted calendar's id can be used again once its META item has expired.** Found
+      while reviewing the upload, not caused by it. `createCalendar` is a conditional put
+      on META alone, and the 30-day TTL removes META while events, memberships and the
+      change log stay in the partition. Whoever re-creates that id becomes owner of what
+      is left. Old cover pictures are not reachable this way (an old reference cannot be
+      set again), but old events may be. Not verified end to end.
 - [x] **Every reinstall adds another "My own plans".** Fixed in code, not yet seen on a
       phone. The calendar's id is derived from the account (`ownPlansCalendarId` in core)
       and the phone re-keys to it at sign-in while its create is unsent (`adoptOwnPlansId`
@@ -238,8 +249,11 @@ Found on the first phone run, 5 December:
       anybody signs in. The server now keeps the private flag, takes a change to it,
       and refuses to delete an own-plans calendar. An install
       whose create went out under a minted id keeps that id, so the owner's account will
-      get one more on its next fresh install, and dev still holds the three un-flagged
-      ones from before: delete those by hand.
+      get one more on its next fresh install. Dev holds four un-flagged ones for the
+      owner as of 5 December (build 1 was reinstalled twice more that morning; a fifth,
+      unused, was deleted). One is the simulator's current and one is probably the
+      phone's; delete the rest by hand once a fresh install of build 2 has made the
+      derived one.
 - [x] **Anybody could become an owner of a calendar by repeating its create.** Found
       while fixing the one above. `PUT /v1/calendars/{id}` wrote an owner's membership for
       whoever asked. Only the person who made the calendar may repeat it now, and an
@@ -268,9 +282,9 @@ Wrong or lost data:
 - [ ] **With the app open, other people's changes never arrive.** Sync runs on open, on
       return and after a local write only. Add a poll of about 30 seconds while active
       (`src/apps/mobile/src/lib/useServerSync.ts`).
-- [ ] **A cover photo from the library is sent as a file path on the chooser's phone**, and
-      event photos are never sent at all. Offer only the bundled covers and hide the event
-      photo control, or say pictures stay on your phone.
+- [ ] **Event photos are never sent at all.** They stay on the phone that picked them.
+      Hide the event photo control, say pictures stay on your phone, or upload them the
+      way covers are now (§3.4). Covers themselves are dealt with above.
 
 False statements on screen:
 

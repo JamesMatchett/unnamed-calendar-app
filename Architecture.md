@@ -43,7 +43,7 @@ DynamoDB rewards you for designing access patterns up front and punishes you for
                     │  CloudFront                   │
                     │   /api/*   → API Gateway      │
                     │   /fest/*  → S3 (cached)      │
-                    │   /media/* → S3 (cached)      │
+                    │   (pictures are private, §3.4)│
                     │   /ics/*   → Lambda@Edge/FURL │
                     └───────────┬──────────────────┘
                                 │
@@ -292,9 +292,47 @@ later is a contained change.
 
 ### 3.4 Media
 
-Event and festival images: presigned `PUT` to S3 from the client, a Lambda triggered on
-upload that produces 3 sizes with `sharp`, everything served through CloudFront. Never
-proxy image bytes through Lambda.
+**Calendar covers are built; event photos and profile pictures are not, and festival
+images are a separate, public case.** Never proxy image bytes through Lambda.
+
+A cover is private to the calendar's members, which the first draft of this section missed:
+it drew every image as a public file behind CloudFront. A cover is a photograph of the
+people on the trip. So:
+
+- **One private bucket, no CloudFront, no public address.** Everything is blocked at the
+  bucket, and nothing in it can be fetched without a link the API has signed.
+- **Sending.** `POST /v1/calendars/{id}/cover` (owners only) answers with a presigned POST
+  form for one key under `incoming/{calendarId}/`. The form's policy pins the content type
+  and a size range, so S3 itself refuses a body that is too large or re-labelled. A form,
+  not a presigned `PUT`, because a `PUT` cannot carry a size range.
+- **Setting.** The cover is set by the ordinary calendar edit, to a reference
+  `pic:{calendarId}/{pictureId}.{ext}`. The API copies the upload from `incoming/` to
+  `cal/{calendarId}/`, reads the copy's first bytes and requires them to be the type the
+  reference claims (`sniffPictureType` in core); a copy that fails is deleted. Two folders
+  because a signed form can be used again until it lapses: it can only write to
+  `incoming/`, so a picture cannot be swapped after it was checked. It also means an old
+  reference cannot be set again, since its upload is gone. S3 empties `incoming/` after a
+  day. The check reads the header and does not decode the whole file. The reference's
+  calendar must be the calendar being edited. A web address is refused as a cover: it
+  would have every member's phone call a server one owner chose.
+- **Reading.** `GET /v1/calendars/{id}/cover` signs a five-minute link for an active member,
+  and only for the picture the calendar shows now. Nobody names a picture when asking, so a
+  replaced picture, or one uploaded and never set, has no route to it. The phone keeps the
+  file in its cache folder under the reference's name and fetches it once.
+- **Limits** live in core (`pictures.ts`): JPEG, PNG or WebP, 5 MB. The phone shrinks a
+  picked picture to 1600 px on its long side and saves it as a JPEG at 0.8 before sending,
+  so what it sends is a few hundred kilobytes and never a HEIC. There is no resizing Lambda
+  and no `sharp`: one size is enough until a screen needs a thumbnail.
+- **What it does not do.** A picture a member has fetched cannot be taken back, and a link
+  already signed works until it lapses. Pictures of a deleted calendar stay in the bucket
+  (the calendar is restorable for 30 days, §8.5, and nothing removes them after).
+
+Shared photo albums (a Google Photos or iCloud shared album attached to a calendar, with a
+notification when photos are added) are an idea for later and are not designed. They would
+be links to somebody else's storage, not uploads here, so nothing above stands in their way.
+
+Festival images, when the catalogue exists, are public and belong with the bundles behind
+CloudFront (§6.2), not in this bucket.
 
 ### 3.5 App design: information architecture and key flows
 
@@ -1710,6 +1748,7 @@ assumption, and an amendment from a mistake.
 | 42 | Cognito on Lite; revisit against self-hosted auth at 50,000 MAU (~$220/month), or sooner if a feature plan forces an upgrade | §13 |
 | 43 | A resource's existence is gated on declared intent, never on whether a credential is present; identifiers come from SSM under a `public` prefix the CI plan role may read | §3.2, §3.6 |
 | 44 | Display name and handle are account-held on the profile item; handle uniqueness is a conditional put on a `HANDLE#{handle}` claim, 409 when taken | §3.2 |
+| 45 | Uploaded pictures are private: one bucket with no public path, a presigned POST to send, and a five-minute link signed only for members of the calendar. Replaces the public `/media/*` path. Compression is on the phone, not in a Lambda | §3.4 |
 
 ---
 

@@ -11,6 +11,7 @@ src/terraform/
     github-oidc/      OIDC provider and the CI plan/apply roles
     auth/             the Cognito user pool and its app clients (§3.2)
     api/              the HTTP API, the Lambda, and the pool's JWT authoriser (§3.3)
+    media/            the private bucket uploaded pictures are kept in (§3.4)
     dns/              this environment's delegated Route 53 zone
   envs/
     dev/ staging/ prod/   one root module per environment, one per AWS account

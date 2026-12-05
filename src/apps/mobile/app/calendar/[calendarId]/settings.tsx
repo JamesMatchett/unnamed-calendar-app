@@ -37,6 +37,7 @@ import {
   setMyAvailability,
   updateCalendar,
 } from "@/db/repo";
+import { syncNow } from "@/db/sync";
 import { CURRENT_USER_ID, OWN_PLANS_ID } from "@/db/seed";
 import { formatClock } from "@/lib/format";
 import { pickCoverImage } from "@/lib/pickImage";
@@ -384,7 +385,12 @@ function OwnerControls({
 
   const pickCover = async () => {
     const picked = await pickCoverImage();
-    if (picked) updateCalendar(calendarId, { coverImage: picked });
+    if (!picked) return;
+    updateCalendar(calendarId, { coverImage: picked });
+    // Asked for by hand. A picked cover is a file on this phone and queues no
+    // write of its own, so the sync that follows other edits would not start;
+    // the sync is what uploads it.
+    void syncNow();
   };
 
   const alreadyIn = new Set(members.map((m) => m.user_id));
