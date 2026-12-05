@@ -175,10 +175,15 @@ Do these in order. The first one may be urgent for a different reason: data.
       first accept an invitation as a user on your App Store Connect team (up to 100).
       External testers are added by email alone, but the first build goes through Beta App
       Review and needs the T4 privacy items. For friends, internal is the quick path.
-- [ ] **One real round trip on a phone.** (You) Never recorded. On the build testers will
-      get: sign in with Apple, make a calendar and an event, see Settings > Account show an
-      id and the queue empty. This also proves the Apple key, Services ID and SSM values
-      still match, which cannot be seen from the repo. Write the date and build number here.
+- [x] **One real round trip on a phone.** Done 5 December, build 0.1.0 (1), installed from
+      TestFlight on the owner's iPhone (uploaded with Apple's Transporter, not
+      `eas submit`). Sign in with Apple worked, so the Apple key, Services ID and SSM values
+      still match. Calendars made on the phone reached dev at 01:28 UTC, the `&james`
+      handle was claimed through the profile route, and after an uninstall and reinstall
+      the calendars came back. Not looked at: Settings > Account and the queue count, and
+      two phones sharing anything. Three faults came out of the run; they are at the top of
+      T2. Transporter also warned that from April 2027 Apple takes only builds made with
+      the iOS 27 SDK (Xcode 27); this build used 26.5.
 
 ### T1. Two testers cannot share a calendar
 
@@ -211,6 +216,30 @@ This is the one large piece of code between here and a useful test.
 
 Mostly small. For each feature that never leaves the phone the quick fix is to hide it in
 the tester build; wiring it is the slow fix.
+
+Found on the first phone run, 5 December:
+
+- [ ] **A calendar's cover picture is gone after a reinstall, and nobody else ever sees
+      it.** The picker returns a `file://` path inside the app's own folder
+      (`src/apps/mobile/src/lib/pickImage.ts`), that path is what gets queued, and the
+      server stores it as `coverImageUrl`. Seen on dev: the Berlin calendar's cover is a
+      `file://` path. Nothing uploads the picture (Architecture.md §3.4 is not built). The
+      path dies on reinstall and means nothing on another phone; an app update moves the
+      app's folder too, so it probably breaks then as well (not tested). Quick fix: never
+      send a local path to the server, ignore one that comes back, and show the
+      placeholder when the file is missing. Slow fix: upload it.
+- [ ] **Every reinstall adds another "My own plans".** A fresh install mints a new
+      personal calendar with a new id and queues its create (`ensureOwnPlans` in
+      `src/apps/mobile/src/db/seed.ts`); signing in then pulls back the ones earlier
+      installs made. Dev holds three for one account (25 October, and two from 5
+      December). The server also keeps no private flag, so the pulled ones are listed as
+      ordinary calendars with an Owner badge, not under Private. A second phone on the same
+      account would do the same.
+- [ ] **"Show my code, or invite someone" reads as two things and is one.** The link on
+      People opens the code screen (`app/connect.tsx`), where the share sheet is a second
+      button under the QR. Reported by the owner as both opening the same QR flow. Either
+      two rows, the second going straight to the share sheet, or a label that promises one
+      thing.
 
 Wrong or lost data:
 
