@@ -28,8 +28,8 @@ import {
   suggestHandle,
 } from "@/db/repo";
 import type { Account, Provider } from "@/lib/auth";
-import { apiConfig, type ApiConfig } from "@/lib/api";
-import { PROVIDER_LABEL, SignInFailed, providersFrom, signIn } from "@/lib/auth";
+import { apiConfig, saveProfile, type ApiConfig } from "@/lib/api";
+import { PROVIDER_LABEL, SignInFailed, getIdToken, providersFrom, signIn } from "@/lib/auth";
 import { LOCAL_ONLY } from "@/config";
 import type { Appearance } from "@/theme";
 import { radius, space, type, useTheme } from "@/theme";
@@ -423,13 +423,53 @@ function Identity({
   const [name, setName] = useState(given ?? "");
   const [handle, setHandle] = useState("");
   const [touchedHandle, setTouchedHandle] = useState(false);
+  // Handles the server has refused this session. The local directory only
+  // knows about people this phone has met, so the answer that matters comes
+  // back as a 409 from the claim itself, and it belongs on the field rather
+  // than in an alert: it is the same sentence the local check would say.
+  const [refused, setRefused] = useState<string[]>([]);
+  const [saving, setSaving] = useState(false);
   const scroller = useRef<ScrollView>(null);
 
   const effectiveHandle = touchedHandle ? normaliseHandle(handle) : suggestHandle(name);
   const nameOk = name.trim().length >= 2;
   // One lookup, not two: handleAvailable is a database read and it used to run
   // once for "free" and again for "taken" on every keystroke.
-  const hint = handleHint(effectiveHandle, !handleAvailable(effectiveHandle));
+  const hint = handleHint(
+    effectiveHandle,
+    !handleAvailable(effectiveHandle) || refused.includes(effectiveHandle),
+  );
+
+  /**
+   * Claim it with the server first, when there is one to ask.
+   *
+   * Three ways out. Accepted: written locally as confirmed, nothing queued.
+   * Refused as taken: the field says so and nothing is written, because a
+   * handle the server has already given somebody else is not theirs to keep
+   * even locally. Anything else (offline, a timeout, a 5xx, a stale token):
+   * written locally and queued, exactly as every other write behaves when the
+   * server cannot be reached, and the queue's retry carries it later.
+   */
+  const claim = async () => {
+    setSaving(true);
+    try {
+      const token = LOCAL_ONLY ? null : await getIdToken();
+      if (token === null) {
+        setIdentity(name, effectiveHandle);
+        onDone();
+        return;
+      }
+      const result = await saveProfile(token, { displayName: name.trim(), handle: effectiveHandle });
+      if (!result.ok && result.error.kind === "status" && result.error.status === 409) {
+        setRefused((prior) => [...prior, effectiveHandle]);
+        return;
+      }
+      setIdentity(name, effectiveHandle, result.ok ? "confirmed" : "chosen");
+      onDone();
+    } finally {
+      setSaving(false);
+    }
+  };
 
   return (
     <KeyboardAvoidingView
@@ -493,12 +533,9 @@ function Identity({
 
         <View style={{ paddingTop: space.md }}>
           <PrimaryButton
-            label="That's me"
-            disabled={!nameOk || !hint.ok}
-            onPress={() => {
-              setIdentity(name, effectiveHandle);
-              onDone();
-            }}
+            label={saving ? "One moment" : "That's me"}
+            disabled={!nameOk || !hint.ok || saving}
+            onPress={() => void claim()}
           />
         </View>
       </ScrollView>

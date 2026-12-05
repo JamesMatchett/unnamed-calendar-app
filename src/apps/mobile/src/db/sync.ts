@@ -7,12 +7,15 @@ import type {
   SnapshotRequired,
 } from "@calder/core";
 
-import { call, type ApiFailure, type Method } from "@/lib/api";
+import { Alert } from "react-native";
+
+import { call, profile, type ApiFailure, type Method } from "@/lib/api";
 import { getIdToken } from "@/lib/auth";
 import { loadSession } from "@/lib/session";
 
 import { applyCalendar, applyChanges, applyItem, applyMembership } from "./apply";
 import { getDb, notifyChanged } from "./client";
+import { knownIdentity, setIdentity, updateProfile } from "./repo";
 
 /**
  * Sync (§5.2, §5.3): push whatever is queued, then pull what has changed.
@@ -122,6 +125,7 @@ async function run(): Promise<SyncResult> {
   }
 
   const pushed = await push(db, token);
+  if (pushed.refused !== null) await handleRefused(db, token, pushed.refused);
   const pulled = pushed.stopped === "unauthenticated" ? { applied: 0, failed: null } : await pull(db, token);
 
   const failed = pushed.failed ?? pulled.failed;
@@ -158,6 +162,13 @@ interface QueuedRow {
   attempts: number;
 }
 
+const PROFILE_PATH = "/v1/me/profile";
+
+interface ProfileBody {
+  displayName?: string;
+  handle?: string;
+}
+
 /** What the server hands back for a write: the item as it now stands. */
 interface Acknowledged {
   calendar?: CalendarItem;
@@ -186,16 +197,29 @@ interface Acknowledged {
  *
  * 401 is the one 4xx that is not final: the token is stale, not the write.
  * The drain stops and nothing is dropped.
+ *
+ * The profile write is the one row that belongs to no calendar. Nothing queued
+ * behind it depends on it, so when it might work later the drain carries on
+ * past it; and a 409 for it is handed back as `refused`, because a handle the
+ * server gave to somebody else is something the person has to be told.
  */
 async function push(
   db: ReturnType<typeof getDb>,
   token: string,
-): Promise<{ count: number; failed: string | null; stopped: "unauthenticated" | "unreachable" | null }> {
+): Promise<{
+  count: number;
+  failed: string | null;
+  stopped: "unauthenticated" | "unreachable" | null;
+  refused: QueuedRow | null;
+}> {
   const rows = db.getAllSync<QueuedRow>(
     "SELECT mutation_id, calendar_id, method, path, body, attempts FROM mutation_queue ORDER BY queued_at",
   );
 
   let count = 0;
+  let failed: string | null = null;
+  let refused: QueuedRow | null = null;
+
   for (const row of rows) {
     let body: unknown;
     try {
@@ -208,7 +232,7 @@ async function push(
 
     if (result.ok) {
       db.withTransactionSync(() => {
-        db.runSync("DELETE FROM mutation_queue WHERE mutation_id = ?", [row.mutation_id]);
+        remove(db, row);
         acknowledge(db, result.value);
       });
       count += 1;
@@ -217,13 +241,18 @@ async function push(
 
     const { error } = result;
     if (error.kind === "status" && error.status === 401) {
-      return { count, failed: "session rejected; sign in again", stopped: "unauthenticated" };
+      return { count, failed: "session rejected; sign in again", stopped: "unauthenticated", refused };
     }
 
     if (error.kind === "status" && error.status >= 400 && error.status < 500) {
       if (__DEV__) console.warn(`[sync] dropped ${row.method} ${row.path}: ${describe(error)}`);
+      if (row.path === PROFILE_PATH && error.status === 409) {
+        // Kept until handleRefused knows what the account does hold.
+        refused = row;
+        continue;
+      }
       db.withTransactionSync(() => {
-        db.runSync("DELETE FROM mutation_queue WHERE mutation_id = ?", [row.mutation_id]);
+        remove(db, row);
         // The row this write was for is no longer pending anything; it is
         // whatever the server says, which the pull is about to deliver. Until
         // then it must not be drawn as waiting, and its local version must
@@ -237,10 +266,62 @@ async function push(
       "UPDATE mutation_queue SET attempts = attempts + 1, last_error = ? WHERE mutation_id = ?",
       [describe(error), row.mutation_id],
     );
-    return { count, failed: describe(error), stopped: "unreachable" };
+    if (row.path === PROFILE_PATH) {
+      failed = describe(error);
+      continue;
+    }
+    return { count, failed: describe(error), stopped: "unreachable", refused };
   }
 
-  return { count, failed: null, stopped: null };
+  return { count, failed, stopped: null, refused };
+}
+
+/**
+ * The handle a queued profile write asked for is somebody else's.
+ *
+ * Until this existed the write was dropped like any other 4xx and the phone
+ * went on showing, and building codes from, a handle the account does not
+ * hold. Now the phone goes back to the handle the account does hold, the name
+ * (refused only for travelling with the handle) is sent again on its own, and
+ * the person is told, because nothing else on screen would say so.
+ */
+async function handleRefused(
+  db: ReturnType<typeof getDb>,
+  token: string,
+  row: QueuedRow,
+): Promise<void> {
+  const held = await profile(token);
+  // No answer: the row stays queued, is refused again on the next drain, and
+  // this runs again. A 404 is an answer, the account holding nothing.
+  if (!held.ok && !(held.error.kind === "status" && held.error.status === 404)) return;
+  const theirs = held.ok ? held.value.profile.handle : null;
+  // Rewritten while we were asking: a newer answer, which goes on the next drain.
+  if (!remove(db, row)) return;
+  const sent = JSON.parse(row.body) as ProfileBody;
+  const mine = knownIdentity();
+  if (theirs !== null && mine !== null) setIdentity(mine.displayName, theirs, "server");
+  if (sent.displayName !== undefined) updateProfile({ displayName: sent.displayName });
+  // shortcut: with no handle on the account the phone keeps the refused one
+  // until they pick another; send them back to the Identity step if this is
+  // ever more than an offline first run losing a race.
+  Alert.alert(
+    `&${sent.handle ?? ""} is taken`,
+    theirs !== null ? `Your handle is still &${theirs}.` : "Choose another handle in your profile.",
+  );
+}
+
+/**
+ * Take a sent row off the queue. The profile row has one fixed id and is
+ * rewritten in place by every edit, so it only goes if it still holds what was
+ * sent: an edit made while the request was in flight stays for the next drain.
+ */
+function remove(db: ReturnType<typeof getDb>, row: QueuedRow): boolean {
+  const sql =
+    row.path === PROFILE_PATH
+      ? "DELETE FROM mutation_queue WHERE mutation_id = ? AND body = ?"
+      : "DELETE FROM mutation_queue WHERE mutation_id = ?";
+  const args = row.path === PROFILE_PATH ? [row.mutation_id, row.body] : [row.mutation_id];
+  return db.runSync(sql, args).changes > 0;
 }
 
 function acknowledge(db: ReturnType<typeof getDb>, ack: Acknowledged): void {

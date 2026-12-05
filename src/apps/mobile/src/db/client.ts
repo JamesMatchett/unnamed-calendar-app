@@ -148,7 +148,6 @@ function clearFixtures(database: SQLite.SQLiteDatabase): void {
     "notifications",
     "pending_invites",
     "friends",
-    "mutation_queue",
     "sent_invites",
     "invite_links",
     "join_requests",
@@ -156,6 +155,9 @@ function clearFixtures(database: SQLite.SQLiteDatabase): void {
   ]) {
     database.execSync(`DELETE FROM ${table};`);
   }
+  // Their directory row survives below, so the write that tells the account
+  // their name and handle has to survive with it.
+  database.execSync("DELETE FROM mutation_queue WHERE mutation_id != 'profile';");
   // Everyone except the person holding the phone: their directory row is who
   // they are, not an example.
   database.runSync("DELETE FROM directory WHERE user_id != ?", [CURRENT_USER_ID]);

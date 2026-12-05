@@ -1974,6 +1974,14 @@ export function updateProfile(changes: {
           CURRENT_USER_ID,
         ]);
       }
+
+      // And the account holds both (§3.2), or the next phone would restore the
+      // name from before the rename. Only what changed here is sent: the other
+      // field may have been changed on another phone since this one last looked.
+      queueProfilePut(db, {
+        ...(changes.displayName === undefined ? {} : { displayName: changes.displayName }),
+        ...(handle === undefined ? {} : { handle }),
+      });
     }
 
     if (changes.avatar !== undefined) {
@@ -2888,6 +2896,9 @@ export function adoptServerIdentity(userId: string): void {
   const db = getDb();
   const previous = CURRENT_USER_ID;
   if (previous !== userId) {
+    // A name or handle still waiting to be sent was the previous account's
+    // answer, and must not go out under this one's token.
+    db.runSync("DELETE FROM mutation_queue WHERE mutation_id = ?", ["profile"]);
     rekeyUser(db, previous, userId);
     setCurrentUserId(userId);
   }
@@ -2987,19 +2998,81 @@ export function identityComplete(): boolean {
 }
 
 /**
+ * Where a name and handle came from, which decides whether the server is told.
+ *
+ *   chosen     typed on this phone and not yet sent: queue the PUT.
+ *   confirmed  typed on this phone and the server has just accepted it: the
+ *              queue would only send the same thing again.
+ *   server     read back from the account on sign-in: the server is the
+ *              source, so sending it back would be a no-op at best.
+ */
+export type IdentityOrigin = "chosen" | "confirmed" | "server";
+
+/**
+ * Tell the server the name and handle, through the queue like any other write.
+ *
+ * One fixed mutation id, so three edits before the phone is online collapse
+ * into one request carrying the latest answer rather than three that each
+ * claim a handle the next one releases. Merged into whatever is already
+ * waiting, so a name edit does not drop a handle change that has not gone
+ * yet. The queue is keyed per calendar and
+ * the profile belongs to no calendar, so the column holds the empty string:
+ * nothing matches it, which is the point, and the column is NOT NULL so a
+ * null would need a schema rebuild for one row.
+ */
+function queueProfilePut(
+  db: ReturnType<typeof getDb>,
+  changes: { displayName?: string; handle?: string },
+): void {
+  const waiting = db.getFirstSync<{ body: string }>(
+    "SELECT body FROM mutation_queue WHERE mutation_id = ?",
+    ["profile"],
+  );
+  const body = { ...(waiting ? (JSON.parse(waiting.body) as object) : {}), ...changes };
+  db.runSync(
+    `INSERT OR REPLACE INTO mutation_queue (mutation_id, calendar_id, method, path, body, queued_at)
+     VALUES (?, '', 'PUT', '/v1/me/profile', ?, ?)`,
+    ["profile", JSON.stringify(body), new Date().toISOString()],
+  );
+}
+
+/**
  * Name and handle, chosen once. Also stamps the name onto every membership
  * row this person already has (their own plans was created before they were
  * asked), so nothing anywhere still says "You".
+ *
+ * The account holds them too (§3.2), which is what makes a reinstall land in
+ * the app without asking: `origin` says which way they are travelling.
  */
-export function setIdentity(displayName: string, handle: string): void {
+export function setIdentity(
+  displayName: string,
+  handle: string,
+  origin: IdentityOrigin = "chosen",
+): void {
   const db = getDb();
-  const name = displayName.trim();
-  const tag = normaliseHandle(handle);
+  let name = displayName.trim();
+  let tag = normaliseHandle(handle);
   // The directory upsert is written out here rather than through updateProfile:
   // expo-sqlite's withTransactionSync is BEGIN/COMMIT, not a savepoint, so a
   // transaction inside a transaction commits the outer one early and the outer
   // COMMIT then fails with "no transaction is active". One level, always.
   db.withTransactionSync(() => {
+    if (origin === "server") {
+      // A write still waiting is this account's own newer answer (another
+      // account's was dropped in adoptServerIdentity), so it outranks what
+      // the server holds until it has been sent.
+      const waiting = db.getFirstSync<{ body: string }>(
+        "SELECT body FROM mutation_queue WHERE mutation_id = ?",
+        ["profile"],
+      );
+      const unsent = waiting ? (JSON.parse(waiting.body) as { displayName?: string; handle?: string }) : {};
+      name = unsent.displayName ?? name;
+      tag = unsent.handle ?? tag;
+      // The account says this handle is theirs, and the directory's UNIQUE on
+      // handle would otherwise refuse it when an example-data person happens
+      // to hold the same one locally. The server's answer wins over a fixture.
+      db.runSync("DELETE FROM directory WHERE handle = ? AND user_id != ?", [tag, CURRENT_USER_ID]);
+    }
     db.runSync(
       `INSERT INTO directory (user_id, handle, display_name, email)
        VALUES (?,?,?,NULL)
@@ -3009,6 +3082,7 @@ export function setIdentity(displayName: string, handle: string): void {
     );
     db.runSync("UPDATE members SET display_name = ? WHERE user_id = ?", [name, CURRENT_USER_ID]);
     db.runSync("INSERT OR REPLACE INTO meta (key, value) VALUES ('identity_set', '1')");
+    if (origin === "chosen") queueProfilePut(db, { displayName: name, handle: tag });
   });
   notifyChanged();
 }
@@ -3043,11 +3117,13 @@ export function clearAllData(): void {
     for (const table of [
       "availability", "rsvps", "slot_votes", "event_slots", "suggestions",
       "event_invites", "events", "members", "calendars", "notifications",
-      "pending_invites", "friends", "mutation_queue", "sent_invites",
+      "pending_invites", "friends", "sent_invites",
       "invite_links", "join_requests",
     ]) {
       db.runSync(`DELETE FROM ${table}`);
     }
+    // Who you are is kept, so the write that tells the account is kept too.
+    db.runSync("DELETE FROM mutation_queue WHERE mutation_id != ?", ["profile"]);
     // Everyone but me: my own directory row is my identity, not example data.
     db.runSync("DELETE FROM directory WHERE user_id != ?", [CURRENT_USER_ID]);
     // See clearFixtures in client.ts for why only the inward links go.

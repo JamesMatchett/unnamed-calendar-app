@@ -1,6 +1,6 @@
 # Cal&der — working memory
 
-Last updated: 2026-10-25
+Last updated: 2026-12-05
 
 Carry-over state for future sessions: where the project actually is, the conventions in use,
 and the traps that cost real thought to find. Read [context.md](context.md) first for what the
@@ -8,13 +8,391 @@ project *is*.
 
 ---
 
+## Before real users
+
+`[ ]` is open, `[x]` is done; tick them here. "Real users" is read as a handful of people
+you know, on iPhones, installing from TestFlight, each added by hand, signing in with Apple.
+The point of the test is two people sharing a calendar and seeing each other's events and
+answers.
+
+**Audited 30 November 2026.** Thirteen areas were read against the code; 160 findings from
+eight of them were then re-checked by a second reader and none was refuted. Every item below
+is from that verified set unless it says "unverified". The evidence, with file and line for
+each, is in `testflight-audit.md` beside this file. Still to do, in "Audit not finished" at
+the end: three areas never read and two read but not re-checked.
+
+**Where this stands on 5 December 2026 (00:10 UTC): dev is back.** The AWS account had
+been closed for non-payment (suspended 4 November). It was paid and reopened on the evening
+of 4 December, and AWS brought the services back one at a time over about an hour. An
+early look found the hosted zones missing and the domain on hold; both righted themselves
+without anything being rebuilt.
+
+| Thing | State |
+|---|---|
+| `https://api.dev.calandder.com/v1/health` | 200, at commit `035e1f0`. `/v1/config` returns the client id and `SignInWithApple` |
+| Domain registration | `ok` again. It was on `clientHold` from 4 December 20:10 UTC to 5 December 00:02 UTC, an account-level hold lifted by AWS |
+| Hosted zones `calandder.com` and `dev.calandder.com` | Restored by AWS with the same ids and name servers |
+| Cognito pool, Lambdas, API, certificate, CI roles, SSM parameters, Terraform state | Survived |
+| DynamoDB table `calder-dev-main` | Had been archived on 11 November (its key was unreachable from the 4th), which cannot be undone in place. Deleted and restored from the backup DynamoDB took when archiving: 23 items, checked identical. The backup `calder-dev-main$ArchivedTableBackup` is still there |
+| Change-log event source mapping | Still disabled, pointing at the old table's stream |
+
+A restore does not bring back the table's stream, point-in-time recovery, TTL or tags.
+Terraform puts those back and replaces the mapping, so **until the next apply, writes are
+stored but the change feed does not move**, which means sync between phones does not work.
+
+In order:
+
+1. Read the fresh `plan (dev)` on PR #16, then merge it. CI applies: the table settings,
+   the mapping, and the profile routes. Check `/v1/health` reports the new commit.
+2. On a phone: sign in, make an event, see it arrive. Then the reinstall check for the
+   profile work.
+3. Build for TestFlight: the `testflight` profile, `usesAppleSignIn`, EAS login and init,
+   the App Store Connect record, a local Release build first (rest of T0).
+4. Then the join route (T1), or testers can sign in and do nothing together.
+5. So this cannot happen unnoticed again: a billing alarm and an uptime check (T3).
+
+A Mac that looked the domain up while it was on hold may answer "could not resolve host"
+for a while. `sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder` clears it.
+
+Tiers, in the order to work them:
+
+- **T0** nobody can install or sign in
+- **T1** two testers cannot share a calendar
+- **T2** it looks broken to a friendly tester in the first week
+- **T3** you cannot learn from the test
+- **T4** before anyone you do not know
+- **T5** only if it goes wider than iPhones with Apple sign-in
+
+"You" marks a step only the owner can take (Apple, App Store Connect, AWS login, the
+registrar, a decision).
+
+### T0. Nobody can install or sign in
+
+Do these in order. The first one may be urgent for a different reason: data.
+
+- [x] **Dev is down, and it is more than DNS.** (You) Fixed 5 December: see the table at
+      the top of this section. What follows is the history. Originally: On 30 November all of these failed
+      together: both Route 53 zones answer REFUSED (the apex, and `dev.calandder.com` on
+      `ns-1227.awsdns-25.org`); the API's own URL
+      `https://uu2ewp3iii.execute-api.eu-west-2.amazonaws.com/v1/health` answers 404; the
+      user pool's JWKS (`eu-west-2_hW9vzNDbG`) answers 404 `{"message":null}`. Dev last
+      demonstrably worked on 1 November (a CI plan refreshed everything). Three services in
+      the dev account plus the zone in the root account failing at once points at the AWS
+      account or organisation (suspended, closed, unpaid), not at a name-server mismatch.
+      That cause is an inference: the SSO token has expired so nothing inside AWS was seen.
+      The earlier advice here (copy the zone's name servers to the registrar) does not
+      explain it. If the account is suspended or closed there may be a clock on the table,
+      the pool and the state bucket. The domain registration itself is fine (expires
+      3 September 2027).
+      Confirmed on 4 December: the account was closed for non-payment and has been
+      reopened.
+      Re-checked 3 December: unchanged. The registration was looked up and was healthy
+      then (status `ok`, registrar is Amazon), so it does not need re-registering. It went
+      to `clientHold` the next day, which is an account-level hold, not email verification:
+      both of the account's `.com` domains were held in the same minute. CI is refused as
+      well: the `plan (dev)` job cannot assume its role (`Not authorized to perform
+      sts:AssumeRoleWithWebIdentity`), a fourth service in the same account. Most likely
+      cause, the owner's own guess: the payment card expired. One card on the management
+      account pays for every member account, so one failed payment would stop the apex
+      zone and the dev account together. Still unconfirmed, and from outside "suspended"
+      and "deleted" look the same.
+      Do: sign in as the root user of the management account (the email that receives the
+      AWS invoices; SSO is not the route to billing). Add the new card under Payment
+      preferences, make it the default, then pay each past-due invoice by hand under
+      Payments. The suspension email gives the dates that matter. If paying does not
+      clear it, open an Account and billing case with AWS Support, which is free. Then
+      `aws sso login --profile calder-dev` and `aws sts get-caller-identity --profile
+      calder-dev`. If resources were deleted, Terraform rebuilds dev, but the Apple key
+      has to be re-entered, the Apple Services ID pointed at the new Cognito domain, and
+      the registrar pointed at the new zone's name servers.
+      Done when: `curl https://api.dev.calandder.com/v1/health` returns 200 and
+      `curl https://api.dev.calandder.com/v1/config` returns JSON with `SignInWithApple`
+      in `providers`. Until then no CI plan or apply can pass either.
+- [ ] **Sign-in depends on `api.dev.calandder.com`, nothing else.** `signIn` fetches
+      `/v1/config` before any Apple sheet opens (`src/apps/mobile/src/lib/auth.ts:109`), and
+      so does the hourly token refresh. There is no `auth.dev` host: the sheet is on
+      `calder-dev.auth.eu-west-2.amazoncognito.com`, which is not tied to the domain.
+- [ ] **Merge PR #16** (`claude/nice-kare-4af86f`: the profile routes, the review fixes in
+      `8e4fe75`, and these documents), so CI applies `GET`/`PUT /v1/me/profile` to dev.
+      Pushed and open since 3 December; `tests and checks` and `fmt and validate` pass,
+      `plan (dev)` fails only because AWS refuses CI. Without the merge a build never
+      stores the name and handle on the account, and a reinstall asks for them again.
+      Needs dev alive first, or the apply goes red. After the apply, do the reinstall
+      check on a phone: the profile fixes have never run on a device.
+- [ ] **Add a build profile that TestFlight will take and that talks to dev.** Neither
+      existing profile works: `preview` is `distribution: internal`, which is ad hoc signing
+      and is refused by App Store Connect; `production` compiles in `api.calandder.com`,
+      which does not exist (`src/apps/mobile/eas.json:16-29`). Add
+      `"testflight": { "distribution": "store", "autoIncrement": true, "env":
+      { "CALDER_ENV": "dev" } }` and a matching `submit.testflight`. The old recipe in this
+      file (`--profile preview`, then `eas submit`) was wrong.
+- [ ] **Initialise EAS.** (You) No Expo login on the Mac, no `eas` CLI, no
+      `extra.eas.projectId` in `app.json`. `npx eas-cli login`, `eas init`, commit the id.
+      Not needed if you archive from Xcode instead.
+- [ ] **Keep Sign in with Apple switched on at the App ID.** EAS syncs capabilities to the
+      app's entitlements and turns off ones the app does not declare. The app declares none
+      (sign-in is Cognito's web flow), but the App ID has it on by hand because the Services
+      ID hangs off it. Before the first EAS build add `"usesAppleSignIn": true` under `ios`
+      in `app.json`, or build with `EXPO_NO_CAPABILITY_SYNC=1`. Whether losing it would
+      break the Services ID was not tested.
+- [ ] **App Store Connect app record for `com.calandder.app`.** (You) Nothing records one.
+      Create it, then write its numeric id as `ascAppId` in the submit profile.
+- [ ] **Signing.** (You) No certificate, no provisioning profile and no archive on this
+      Mac. The first `eas build` makes them after an Apple login with 2FA (team
+      `K9S677LMQS`). Decline the push key: nothing sends remote push.
+- [ ] **Run a Release build once before uploading.** No Release build has ever been
+      recorded, only Expo Go and a Debug dev client. `npx expo run:ios --configuration
+      Release` with Metro stopped, then the same on a real iPhone.
+- [ ] **Decide how testers get in.** (You) Internal testers skip review but each one must
+      first accept an invitation as a user on your App Store Connect team (up to 100).
+      External testers are added by email alone, but the first build goes through Beta App
+      Review and needs the T4 privacy items. For friends, internal is the quick path.
+- [ ] **One real round trip on a phone.** (You) Never recorded. On the build testers will
+      get: sign in with Apple, make a calendar and an event, see Settings > Account show an
+      id and the queue empty. This also proves the Apple key, Services ID and SSM values
+      still match, which cannot be seen from the repo. Write the date and build number here.
+
+### T1. Two testers cannot share a calendar
+
+This is the one large piece of code between here and a useful test.
+
+- [ ] **No server route can put a second person into a calendar.** The API writes a
+      membership in one place, calendar creation, for the creator
+      (`src/packages/api/src/calendars.ts:139-147`). The only member route is DELETE. Every
+      invite and join function on the phone writes SQLite and queues nothing. Pick one:
+  - [ ] **Add by `&handle`** (smallest): `POST /v1/calendars/{id}/members` with
+        `{handle}`, owner only, looks up `HANDLE#`, writes the member. A types B's handle
+        and B has the calendar on the next sync. No website needed.
+  - [ ] **Invite link**: the server stores the token (today it is minted on the phone and
+        never sent), a route resolves it, a route redeems it, and `app/join/[token].tsx`
+        asks the server. Today B opening A's link always sees "This invite has expired",
+        because it looks in B's own SQLite.
+- [ ] **Decide approval.** (You) New calendars are created with `requireApproval` true and
+      the approval path has no route, no feed handling and no notification. For the alpha
+      either admit on join and hide the toggle, or build the request and answer routes.
+- [ ] **If links are used, they need somewhere to land.** Nothing serves `site/`, and the
+      apex zone is outside Terraform. iOS only hands `https://calandder.com/join/...` to
+      the app when `/.well-known/apple-app-site-association` is served with 200 and JSON.
+      Stopgap without a site: share `calandder://join/<token>` and add a paste-a-code field.
+- [ ] **Token refresh after an hour has never been seen on a device.** The code reads
+      correctly. Sign in, wait 65 minutes, add an event, check it reached the server.
+- [ ] **Never seen across two accounts:** RSVPs showing on both phones, leaving, deleting
+      a shared calendar. All are wired; none can be run until a second person can join.
+
+### T2. Looks broken to a friendly tester
+
+Mostly small. For each feature that never leaves the phone the quick fix is to hide it in
+the tester build; wiring it is the slow fix.
+
+Wrong or lost data:
+
+- [ ] **Names on memberships are Apple's, or blank, never the chosen one.** The server
+      stamps the token's `name` claim (`src/packages/api/src/index.ts:117`). Read the
+      profile's `displayName` instead, and update memberships when the profile changes.
+- [ ] **A removed member is never told** and keeps a ghost calendar: the pull loops only
+      over ids the server lists (`src/apps/mobile/src/db/sync.ts:297`). Reconcile local
+      calendars missing from the list.
+- [ ] **"Members can invite people" turns itself off after the first sync.** The phone
+      creates with it on; the server stores it off (`calendars.ts:107-108`).
+- [ ] **A write the server refuses is dropped with no word.** Any 4xx but 401 deletes the
+      queued row; the only log line is behind `__DEV__` (`sync.ts:223-233`). The tester's
+      edit silently reverts. Show a message and keep the last few drops.
+- [ ] **With the app open, other people's changes never arrive.** Sync runs on open, on
+      return and after a local write only. Add a poll of about 30 seconds while active
+      (`src/apps/mobile/src/lib/useServerSync.ts`).
+- [ ] **A cover photo from the library is sent as a file path on the chooser's phone**, and
+      event photos are never sent at all. Offer only the bundled covers and hide the event
+      photo control, or say pictures stay on your phone.
+
+False statements on screen:
+
+- [ ] **"Delete your profile"** says everything is removed. It wipes the phone, leaves the
+      session signed in, and the account comes back on the next sync
+      (`app/profile.tsx:401-405`). Hide it, or relabel it and sign out first.
+- [ ] **"Clear everything"** says it cannot be undone; synced calendars come back and
+      unsent changes are lost. It and "Load example calendars" are in the release build
+      ungated (`app/settings.tsx:160`). Hide the group or fix the copy.
+- [ ] **The sync banner tells a signed-in tester to sign in**, through a Settings row that
+      does not exist ("Replay the first run"; the row is "Show the welcome again"). It
+      appears whenever the phone is offline with a token over an hour old, because
+      `getIdToken` cannot tell "no network" from "refused" (`auth.ts:283-287`,
+      `components/ui.tsx:163`).
+- [ ] **The import screen says other members can see imported events.** They never leave
+      the phone (`app/sync/import.tsx:295-300`).
+
+Features drawn in the app with nothing behind them (hide for the alpha):
+
+- [ ] **People, friends, search, "Your code", Add by code.** Search reads a local table, so
+      a real tester's handle finds "Nobody matching"; adding says "Request sent. They will
+      see it".
+- [ ] **The Invite button** flips to "invited" for an invite that went nowhere.
+- [ ] **Date polls** ("ask people"): slots and votes stay on the organiser's phone.
+- [ ] **"Pick a time and invite"** one person to an event: `sendEventInvite` is local.
+- [ ] **Make owner / Make member**: `setMemberRole` changes one phone. No role route.
+- [ ] **"Your trip" arrival and departure**: `setMyAvailability` is local.
+- [ ] **Activity** never fills, and People never shows a pending invite.
+
+Unverified, from the two areas not yet re-checked (treat as leads, check before acting):
+
+- [ ] Every install mints another "My own plans", so a reinstall or second phone shows two.
+- [ ] Loading examples writes four fake events into the real "My own plans"; example
+      people carry no marker; answers on example calendars are dropped but shown as saved.
+- [ ] "Keep this private" on a calendar is not stored by the server.
+- [ ] Two calendar settings changed before a sync: only the last is sent.
+- [ ] "How are people getting there?" is never sent and reverts.
+- [ ] The tour and sign-in copy advertise polls, mutual free time and being findable.
+- [ ] Notification settings promise six kinds of news nothing can deliver.
+- [ ] No pull-to-refresh on the Calendars tab, a calendar or an event; first-run Agenda has
+      no add button.
+- [ ] The sign-in screen shows Google and email buttons when `/v1/config` has not answered.
+- [ ] Profile picture and the profile privacy switches are stored only on the phone.
+
+### T3. So that a tester's problem reaches you
+
+Anything marked "first binary" is a native change and cannot be added by an update later.
+
+- [ ] **A later build can silently wipe testers' phones.** Bumping `SCHEMA_VERSION` or
+      changing `FIXTURE_EPOCH` clears sixteen local tables including the unsent queue
+      (`src/apps/mobile/src/db/client.ts`). Fix before the first build goes out.
+- [ ] **Crash and error reports go nowhere.** `reportError` is `console.error` with one
+      caller; unhandled rejections are untracked. Add an error tracker with source maps
+      (first binary).
+- [ ] **Every build says "0.1.0 (1)".** `buildLabel` reads the static build number. Read
+      `expo-application`'s native build number and embed the commit (first binary).
+- [ ] **`expo-updates` is absent**, so every fix is a rebuild and upload (first binary).
+      Reasonable to accept for internal testers; decide in writing.
+- [ ] **"Send feedback" probably never opens Mail**, and its fallback is unreachable on
+      iOS: add `mailto` to `LSApplicationQueriesSchemes` or call `openURL` directly.
+- [ ] **`hello@calandder.com` has no mailbox anyone can show.** (You) Add MX records or
+      change `FEEDBACK_EMAIL` to an address you read, before the first build.
+- [ ] **A failed sync is invisible unless writes are pending.** `lastError` and
+      `last_sync_at` have no reader. Show "Updated N minutes ago" and the reason.
+- [ ] **A throw inside sync is an uncaught rejection** (`run()` has no try/catch), and a
+      write that keeps getting 5xx blocks every later write with no cap and no display.
+- [ ] **A dead session never prompts.** A refused refresh or a 401 on a pull leaves the
+      tester silently unsynced.
+- [ ] **The root layout's hooks run outside the error boundary**, so a database failure at
+      launch closes the app.
+- [x] **A handle changed on the Profile screen can be refused with no word.** Fixed
+      3 December: the phone goes back to the handle the account holds, resends the name on
+      its own, and shows "&handle is taken". Not yet seen on a device.
+- [ ] **Server logs cannot be tied to a tester.** Add `uid` to the access log, log one line
+      per non-2xx from the handler, raise retention from 14 to 90 days.
+- [ ] **No alarms, no budget, no uptime check.** Dev went down in November and an audit
+      found it. Alarms on Lambda errors, API 5xx and the change-log failures queue, a
+      budget, and a scheduled `curl` of `/v1/health` from GitHub Actions.
+- [ ] **A push to main applies to dev without waiting for verify**, and nothing checks
+      health afterwards. Matters once testers are on dev.
+- [ ] **A deleted calendar stays in every member's server list**, so a fresh phone gets a
+      404 for it on every sync.
+- [ ] **AWS access from the laptop.** (You) SSO token expired; no profile for the root
+      account that holds the apex zone.
+
+### T4. Before anyone you do not know
+
+Needed for external TestFlight testers, Beta App Review or the store.
+
+- [ ] **Decide where real people's data lives.** (You) Dev is the only environment.
+- [ ] **Privacy notice**, on the site and linked in the app; App Store Connect needs the
+      URL. The App Privacy questionnaire has no recorded answers. (You)
+- [ ] **Server-side account deletion** does not exist for any of the seven places a person
+      is stored (guideline 5.1.1(v)). Also no data export.
+- [ ] **Controller, ICO fee, minimum age and age rating.** (You)
+- [ ] **`PUT /v1/calendars/{id}` on an existing id makes any signed-in caller an owner.**
+      Fix before strangers have accounts.
+- [ ] **Malformed or oversized bodies** are an uncaught 500 and wedge the phone's queue;
+      calendar bodies are not type- or length-checked.
+- [ ] **404 bodies reveal whether a calendar exists**; the only throttle is 50 per second.
+- [ ] **A second account on the same phone inherits the first one's local data.** Sign-out
+      keeps the database. The checklist step below will fail until this is built.
+- [ ] **The change log expires after 90 days** and the phone skips a 410 silently, so a
+      fresh phone can get a partial calendar.
+- [ ] **No minimum-version check or kill switch**; TestFlight builds expire after 90 days.
+- [ ] **Ops**: deletion protection is off on the table and pool; the only backup is
+      point-in-time recovery in the same account; the Apple signing key sits in state that
+      any in-repo workflow run can read; the repo is public so Actions logs publish dev's
+      identifiers; CI cannot apply IAM changes; the domain is run by hand with no record;
+      nothing watches npm dependencies.
+- [ ] **The dev test client is still on.** Owner-only token source, needs AWS credentials.
+- [ ] **TestFlight link is `REPLACE_ME`** in `site/get/index.html:48` and
+      `site/add/index.html:67`. Only matters for a public link.
+- [ ] Left-over data: a deleted calendar's events and a leaver's RSVPs never expire.
+
+### T5. Only if the test goes wider
+
+- Google sign-in is off. Android has no recorded run. `auth.calandder.com` is not used.
+- Staging and prod have no AWS account.
+- `LOCAL_ONLY` is a hardcoded `false`. The `development` EAS profile wants a dev client.
+- Dependabot's Terraform job has failed on all three runs.
+
+### The two-person run, before inviting anybody
+
+Two Apple IDs, two phones, one a fresh install, on the TestFlight build. Cannot be run
+until T1 is done. Write the date and build number beside each tick.
+
+- [ ] A makes a calendar, B joins, both see the same events
+- [ ] With both apps open, A's new event reaches B without B touching the phone
+- [ ] A edits an event while B edits it offline; B comes back, sees A's version and is
+      **told** their change was not kept (today it is dropped in silence)
+- [ ] RSVPs from both show on both, under the chosen names
+- [ ] B leaves; the calendar goes from B's list and B's name stays on B's events
+- [ ] A removes B; B's phone loses the calendar
+- [ ] A deletes the calendar; it goes from both
+- [ ] B reinstalls and signs in: same name, same handle, same calendars, one "My own plans"
+- [ ] Leave the app 65 minutes, add an event: it syncs without a sign-in prompt
+- [ ] Sign out on a shared phone, sign in as the other person: nothing of the first is left
+      (will fail today, see T4)
+
+### Checked and not needed
+
+- An Apple Developer team is already in use (`K9S677LMQS`), and the team id is already in
+  the association file.
+- Suggestions only appear through example data.
+- Dependabot PRs #14 and #15 are open and green. Not blocking; merging either starts a dev
+  apply.
+- `range_key is deprecated` on the table is a warning only; leave it (trap 1).
+- Five merged local branches can go: `Demo-app-build`, `Init-commit`, `access-patterns`,
+  `compute-slice`, `expo-alignment`. This worktree needs removing by hand after the merge.
+
+### Audit not finished
+
+The session ran out of usage twice. Not yet covered:
+
+- Never audited: the sync engine end to end, device features in a release build
+  (permissions strings, notifications, iPad, camera), and stale documents and TODOs.
+- Audited but not re-checked: first run and example data, and local-only writes. Their
+  findings are the "unverified" list under T2.
+- The whole-journey gap check never ran.
+
+The script that finishes all of it is saved in the shared notes folder as
+`testflight-audit-finish.js`, with the raw findings beside it.
+
+### State on 3 December, from the Mac
+
+(For AWS and the domain, the table at the top of this section is newer.)
+
+- GitHub: `main` is `035e1f0`. PR #16 is open from `claude/nice-kare-4af86f`, not merged.
+- Dev: last applied by CI at `035e1f0` on 25 October; last seen healthy 1 November; down on
+  30 November and still down on 3 December (first item of T0).
+- AWS: the `calder-dev` SSO token has expired, and a login attempt on 3 December timed out
+  before the browser step was finished.
+- PR #16 was reviewed on three axes (bugs, standards, spec) on 3 December. Six of seven
+  bugs are fixed in `8e4fe75`. Left alone: restoring an identity from the server deletes
+  any other local directory row holding that handle, which today can only be an example
+  person or a local placeholder. Also left: the code-smell findings (four copies of
+  `lostTheRace`, the unused `HandleClaimItem`, `Profile` and `ProfileView` being one
+  shape), which are tidying, not faults.
+
+---
+
 ## Where things stand
 
-**Core loop on AWS (Oct 2026).** The dev environment is applied and the iOS app talks to it.
+**Core loop on AWS (Oct 2026).** The dev environment was applied and the iOS app talked to it; dev has been down since
+November 2026 (first item of T0).
 
 | Area | State |
 |---|---|
-| Backend architecture | Settled — Architecture.md v0.2, 28 logged decisions |
+| Backend architecture | Settled — Architecture.md v0.2, 44 logged decisions |
 | Data model | Settled to the key-schema level; item attributes specified in §4.3 |
 | Sync and offline | **Built.** Change log, delta endpoint, mutation queue, client push/pull (§5) |
 | Invites, membership, roles | Designed (§7, §8); leaving and removal are on the API, invites are still local |
@@ -26,7 +404,8 @@ project *is*.
 
 ### Infrastructure and CI
 
-Dev is live; the `calder-dev` SSO profile applies it from a laptop and CI applies it on a
+Dev is down as of 30 November 2026 (first item of T0). When it is up, the `calder-dev` SSO
+profile applies it from a laptop and CI applies it on a
 push to `main`. The API reports the commit it was built from at `/v1/health`, which is how
 to tell whether dev has caught up with `main`. The Apple provider shows a permanent plan
 diff on five `provider_details` keys AWS adds itself; harmless, and an apply re-adds them.
@@ -64,6 +443,23 @@ and `terraform.tfvars`, the repository variables and GitHub Environments.
   `@calder/core` (`layoutDay`) because the web day/week view will need the same one, and that
   is where the tests are.
 
+- **Profile on the account (25 Oct 2026)** — `GET`/`PUT /v1/me/profile` hold the chosen
+  display name and `&handle` on the `USER#{uid}` `PROFILE` item, with a `HANDLE#{handle}`
+  claim item written under a condition so two people cannot hold one handle (409 when
+  taken; re-claiming your own is fine; changing handle releases the old one; a claim with
+  no profile behind it, or one whose holder has moved on, is repaired on the next claim).
+  The app claims from the Identity step directly so a 409 lands on the field, falls back
+  to the mutation queue when the server cannot be reached, and `signIn` restores the pair
+  from the server so a reinstall skips the name step. The trigger still writes the
+  provider's name as `name`; the handler reads `displayName` first and falls back to it.
+  Reviewed and corrected on 3 December 2026: a stale claim is only taken over once it is a
+  minute old (a younger one may be a `PUT` in flight, and taking it gave two people one
+  handle); the `PUT` changes only the fields it is sent, and the phone sends only what
+  changed; a queued write refused as taken puts the account's handle back on the phone and
+  says so; an edit made while a write is in flight is no longer deleted with it; clearing
+  data keeps the unsent profile write; a different account signing in drops one the last
+  account left queued. Not yet run on a device.
+
 - **Friends prototype** — search (handle / name / email), "Add friend" on suggestions, and a
   Manage friends screen with incoming, outgoing and accepted. Local only: a `directory` table
   stands in for the discovery API, and only the current user's `friends` rows exist. Shapes
@@ -71,13 +467,10 @@ and `terraform.tfvars`, the repository variables and GitHub Environments.
   deliberately **absent** — inert until free/busy exists, and a dead toggle would pollute any
   judgement of whether the screen works.
 
-### Unblocked next artefacts
+### What is next
 
-1. First-run flow: create calendar → first event → invite (§3.5).
-2. Event creation, with natural-language entry and duplicate detection.
-3. Cognito user pool and the three Lambda trigger definitions (§3.2) — writable now,
-   appliable later.
-4. The first Lambda handler and route, against `@calder/core`.
+All four of the artefacts once listed here are built. What is outstanding is the list under
+"Before real users" at the top of this file.
 
 ### Known limitation: expo-sqlite on web
 
@@ -90,8 +483,9 @@ this app in a browser.
 
 ## Still open
 
-1. Confirm how Cognito bills **Apple/Google federation** before relying on the Lite tier —
-   OIDC federation is priced separately with only 50 free MAUs (§13.1).
+1. ~~Confirm how Cognito bills Apple/Google federation.~~ **Resolved (Sept 2026):** they
+   are social providers and bill like direct sign-ins with the full free tier; the 50-MAU
+   rate is for generic OIDC and SAML only. Lite, revisit at $220/month (§13.1, decision 42).
 2. **Festival source licensing** — blocks the catalogue work, deferred with it (§13.3).
 3. **Change-log retention** — 90 days assumed, never validated (§13.4).
 4. **Group size ceiling** — above roughly 500 members, "one query returns the whole calendar"
@@ -107,8 +501,8 @@ this app in a browser.
 6. ~~The app-invite link is a placeholder.~~ Points at `https://calandder.com/get`, served
    from `site/get/index.html` (detects the phone, sends to TestFlight now and the store
    later; `?from=<handle>` carries the inviter). **Still to do: deploy `site/` to the domain
-   and fill in the TestFlight link**, plus the Apple Team ID in
-   `site/.well-known/apple-app-site-association` for universal links.
+   and fill in the TestFlight link.** The Apple Team ID is already in
+   `site/.well-known/apple-app-site-association`.
 7. **WhatsApp group chats as an event source (idea, Oct 2026).** Not possible directly: the
    only API is the Business Platform, which does not expose personal groups or in-chat Events.
    Routes if it is ever wanted: the iOS/Android share sheet into the app (reuses natural-language
@@ -124,12 +518,11 @@ this app in a browser.
    performing artist. Needs a vision-capable model behind a Lambda, an image upload path (§3.4,
    presigned PUT), and a review step before anything is written, since extraction will be
    wrong sometimes and a wrong time on a shared calendar is worse than no event.
-10. **Alpha build readiness (Sept 2026).** The seven blockers are done: deletion and leaving,
-   local writes drawn as settled (`LOCAL_ONLY` in `src/config.ts`, now `false`: sync landed Oct 2026),
-   first-run identity, example data as a Settings choice, an error boundary plus
-   `reportError` seam for Sentry and a Send feedback row (mailto hello@calandder.com),
-   icon and splash (`tools/icon.py`), and the domain. Still open before TestFlight: an
-   Android emulator run, `expo-updates`, local reminders, a Sentry DSN.
+10. **Alpha build readiness.** The seven September blockers are done (deletion and leaving,
+   first-run identity, example data as a Settings choice, the error boundary and
+   `reportError` seam, a Send feedback row, icon and splash, the domain), and sync landed in
+   October. What is left is under "Before real users" at the top, which replaces the short
+   list that used to sit here.
 
 ## Conventions
 
@@ -181,8 +574,10 @@ Ordered roughly by how expensive they are to discover late.
     return and tap it again. Accepted for v1; pending invites (§7.1) are the real mitigation.
 11. **GSI writes are billed as extra writes.** A fat projection is the classic way a DynamoDB
     bill doubles quietly. Project only what is needed (§4.2).
-12. **Terraform should not own Lambda code.** Coupling code deploys to state applies is slow
-    and makes rollback awkward. `ignore_changes` on the code hash, ship via CI (§3.6).
+12. **Terraform should not own Lambda code**, eventually. Coupling code deploys to state
+    applies is slow and makes rollback awkward. Decision 37 has Terraform own the bundle
+    for now, until deploys outpace infrastructure changes; then `ignore_changes` on the
+    code hash and ship via CI (§3.6).
 13. **Cognito is likely the largest single line item** at scale — three to ten times the whole
     compute and storage bill. Keep auth behind an interface (§3.2, §10).
 

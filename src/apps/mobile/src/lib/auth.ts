@@ -3,8 +3,8 @@ import * as WebBrowser from "expo-web-browser";
 import { Platform } from "react-native";
 
 import { LOCAL_ONLY } from "@/config";
-import { adoptServerIdentity } from "@/db/repo";
-import { apiConfig, me, type ApiConfig } from "@/lib/api";
+import { adoptServerIdentity, setIdentity } from "@/db/repo";
+import { apiConfig, me, profile as heldProfile, type ApiConfig } from "@/lib/api";
 import { clearSession, isFresh, loadSession, saveSession } from "@/lib/session";
 
 // Closes the authentication sheet when the redirect comes back. Without it the
@@ -225,9 +225,26 @@ export async function signIn(provider: Provider): Promise<Account | null> {
   const userId = (profile.ok ? profile.value.userId : null) ?? uidFromToken(tokens.idToken);
   if (userId !== null) adoptServerIdentity(userId);
 
+  // What the account already knows this person as (§3.2). A handle means they
+  // have been through onboarding on some phone, so this one writes it down
+  // and the name step is skipped, on a fresh install as much as on a sign-in
+  // after a sign-out. No handle, or no answer, and the next screen asks: the
+  // same state as before the profile lived anywhere but the phone.
+  let chosen: { displayName: string; handle: string } | null = null;
+  if (userId !== null) {
+    const held = await heldProfile(tokens.idToken);
+    if (held.ok) {
+      const { displayName, handle } = held.value.profile;
+      if (handle !== null && displayName !== null && displayName.trim() !== "") {
+        chosen = { displayName, handle };
+        setIdentity(displayName, handle, "server");
+      }
+    }
+  }
+
   return {
     provider,
-    displayName: profile.ok ? profile.value.name : null,
+    displayName: chosen?.displayName ?? (profile.ok ? profile.value.name : null),
     email: profile.ok ? profile.value.email : null,
   };
 }

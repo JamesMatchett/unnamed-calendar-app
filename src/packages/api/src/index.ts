@@ -33,6 +33,7 @@ import {
 } from "./calendars.js";
 import { createEvent, deleteEvent, editEvent, type EventEdit, type NewEvent } from "./events.js";
 import { removeMember } from "./members.js";
+import { getProfile, putProfile } from "./profile.js";
 import { clearRsvp, putRsvp, setTicket } from "./rsvps.js";
 
 // The Stream consumer, also in this bundle. Same argument as the trigger below:
@@ -54,6 +55,7 @@ export { accessTo } from "./access.js";
 export { createCalendar, deleteCalendar, editCalendar, listCalendars } from "./calendars.js";
 export { createEvent, deleteEvent, editEvent } from "./events.js";
 export { removeMember } from "./members.js";
+export { getProfile, putProfile } from "./profile.js";
 export { clearRsvp, putRsvp, setTicket } from "./rsvps.js";
 export { changesSince } from "./changes.js";
 export { isLoggable, logOne } from "./changelog.js";
@@ -240,6 +242,33 @@ export async function route(
         userId: claim(claims, UID_CLAIM) ?? null,
         tokenUse: claim(claims, "token_use") ?? null,
       });
+    }
+
+    // --- profile -----------------------------------------------------------
+    //
+    // The name and handle the person chose, held by the account so a new phone
+    // does not ask again (§3.2). Always the caller's own: there is no route for
+    // reading or writing somebody else's, and the user id comes from the token.
+
+    case "GET /v1/me/profile": {
+      const who = caller(event);
+      if (!who.ok) return who.result;
+      const result = await getProfile(env("CALDER_TABLE"), who.userId);
+      if (result.ok) return json(200, { profile: result.profile });
+      return refused(result.status, result.detail);
+    }
+
+    case "PUT /v1/me/profile": {
+      const who = caller(event);
+      if (!who.ok) return who.result;
+      const parsed = parseBody(event.body);
+      if (!parsed.ok) return refused(400, parsed.detail);
+
+      const result = await putProfile(env("CALDER_TABLE"), who.userId, parsed.value, iso);
+      if (result.ok) return json(200, { profile: result.profile });
+      // 409 is the one the app acts on: the handle is somebody else's, and the
+      // person has to pick another. Everything else is a client bug.
+      return refused(result.status, result.detail);
     }
 
     // --- calendars ---------------------------------------------------------

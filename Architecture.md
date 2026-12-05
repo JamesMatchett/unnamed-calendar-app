@@ -191,6 +191,21 @@ Two things to get right at the very start, both effectively unfixable later:
   call. It also makes account linking free: two `sub`s pointing at one ULID is just two
   mapping items.
 - Never key anything on the email address — people change them, and Apple relays them.
+- **The chosen display name and `&handle` live on the `PROFILE` item, not the phone**
+  (decision 44, 25 October 2026), read and written through `GET`/`PUT /v1/me/profile`, so a
+  reinstall or a second phone finds them. Handle uniqueness is a `HANDLE#{handle}` claim item
+  written with a conditional put (free, or already this user's), never an index on the
+  profile: an index is eventually consistent, so two people claiming one handle in the same
+  second would both read it as free. Two conditional writes rather than a transaction, for
+  the reason identity minting gives: the engine the tests run on cannot execute
+  `TransactWriteItems`, and both partial states are recoverable. The profile is the truth and
+  the claim is the lock: a claim whose holder's profile no longer names that handle is stale
+  and is taken over by the next claimant, but only once it is more than a minute old. A
+  younger one may belong to a `PUT` that has claimed and not yet written its profile, and
+  taking that over would leave two people holding one handle. A taken handle is a 409. The
+  `PUT` changes only the fields it is sent: a phone that edits the name does not send the
+  handle it last saw, or it would undo a rename made on another phone. A changed handle is
+  released at once; there is no holding period yet (§7.3).
 
 **Configuration that matters**
 
@@ -486,6 +501,7 @@ One table, `uca-main`, on-demand, PITR on, Streams on (`NEW_AND_OLD_IMAGES`), on
 | Change-log entry | `CAL#{cid}` | `CHG#{seq:012d}` | — | — |
 | Invite token | `INVITE#{sha256(token)}` | `META` | — | — |
 | IdP identity mapping | `IDENTITY#{sub}` | `META` | — | — |
+| Handle claim | `HANDLE#{handle}` | `META` | — | — |
 | Notification | `USER#{uid}` | `NOTIF#{ts}#{nid}` | — | — |
 | Pending invite (known user) | `USER#{uid}` | `PENDINV#{cid}` | — | — |
 | Pending invite (not yet signed up) | `PENDING#{sha256(email)}` | `INV#{cid}` | — | — |
@@ -1248,7 +1264,7 @@ data where it could drift.
 
 | Input | Notes |
 |---|---|
-| `@handle` | Usernames, unique and lowercased. Needs a reserved list, a change policy (rate-limited, old handle held for a period so a released handle cannot be used to impersonate), and an "@" that is genuinely the identifier rather than decoration |
+| `@handle` | Usernames, unique and lowercased. Needs a reserved list, a change policy (rate-limited, old handle held for a period so a released handle cannot be used to impersonate), and an "@" that is genuinely the identifier rather than decoration. The handle and its claim item arrived early as `&handle` (decision 44, §3.2) with none of that policy: today a changed handle is released at once |
 | Email or phone | Stored and matched as a hash, never plaintext. Requires a **"who can find me"** setting, since findable-by-phone-number is not something to default on without asking |
 | Suggestions | People you already share a calendar with, ranked by shared calendars and by how many events you have both been Going to. Recency matters more than volume — someone you saw last week beats someone you saw twenty times in 2024 |
 
@@ -1693,6 +1709,7 @@ assumption, and an amendment from a mistake.
 | 41 | The ULID is minted lazily in Pre Token Generation, not in Post Confirmation | §3.2 |
 | 42 | Cognito on Lite; revisit against self-hosted auth at 50,000 MAU (~$220/month), or sooner if a feature plan forces an upgrade | §13 |
 | 43 | A resource's existence is gated on declared intent, never on whether a credential is present; identifiers come from SSM under a `public` prefix the CI plan role may read | §3.2, §3.6 |
+| 44 | Display name and handle are account-held on the profile item; handle uniqueness is a conditional put on a `HANDLE#{handle}` claim, 409 when taken | §3.2 |
 
 ---
 

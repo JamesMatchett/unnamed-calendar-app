@@ -236,6 +236,8 @@ resource "aws_apigatewayv2_route" "me" {
 # contract with callers already in the field, not a fresh choice.
 resource "aws_apigatewayv2_route" "authenticated" {
   for_each = toset([
+    "GET /v1/me/profile",
+    "PUT /v1/me/profile",
     "GET /v1/calendars",
     "PUT /v1/calendars/{calendarId}",
     "GET /v1/calendars/{calendarId}",
