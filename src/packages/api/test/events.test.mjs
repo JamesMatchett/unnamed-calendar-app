@@ -531,6 +531,22 @@ test("the router reaches every new handler and spells its refusals the same way"
     );
     assert.equal(cleared.statusCode, 200);
 
+    // The photo's two routes, as far as they go without a bucket: who is
+    // turned away, and that a refusal says nothing about what is there.
+    const photoRoute = "/v1/calendars/{calendarId}/events/{eventId}/photo";
+    const notAPicture = await route(request(`POST ${photoRoute}`, ids, { contentType: "image/gif", size: 9 }));
+    assert.equal(notAPicture.statusCode, 400);
+    const formForStranger = await route(
+      request(`POST ${photoRoute}`, ids, { contentType: "image/jpeg", size: 9 }, { sub: "p", uid: PRIYA }),
+    );
+    assert.equal(formForStranger.statusCode, 404);
+    const noPhoto = await route(request(`GET ${photoRoute}`, ids));
+    const linkForStranger = await route(request(`GET ${photoRoute}`, ids, undefined, { sub: "p", uid: PRIYA }));
+    for (const answer of [noPhoto, linkForStranger]) {
+      assert.equal(answer.statusCode, 404);
+      assert.deepEqual(parse(answer), { error: "not_found" });
+    }
+
     const asStranger = await route(
       request("DELETE /v1/calendars/{calendarId}/events/{eventId}", ids, undefined, { sub: "p", uid: PRIYA }),
     );

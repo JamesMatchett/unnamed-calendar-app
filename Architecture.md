@@ -292,7 +292,7 @@ later is a contained change.
 
 ### 3.4 Media
 
-**Calendar covers are built; event photos and profile pictures are not, and festival
+**Calendar covers and event photos are built; profile pictures are not, and festival
 images are a separate, public case.** Never proxy image bytes through Lambda.
 
 A cover is private to the calendar's members, which the first draft of this section missed:
@@ -319,6 +319,22 @@ people on the trip. So:
   and only for the picture the calendar shows now. Nobody names a picture when asking, so a
   replaced picture, or one uploaded and never set, has no route to it. The phone keeps the
   file in its cache folder under the reference's name and fetches it once.
+- **An event's photo** (decision 47) is a cover one level down, and uses everything above
+  as it is: the same bucket and folders, the same reference, the same check when it is set.
+  Three things differ. *Who may send one:* whoever may edit the event directly, the person
+  who added it or an owner (`canEditEventDirectly`), so
+  `POST /v1/calendars/{id}/events/{eventId}/photo` signs the form under the rule the edit
+  itself applies, and the event must already exist. *Where it lives:* `imageKey` on the
+  event item, set by the ordinary event edit, holding a reference or a bundled picture's
+  key and nothing else. The reference names the calendar, not the event, so one picture
+  cannot be told from another in the bucket and does not need to be: an upload can be
+  taken in once, which keeps each picture to the one thing that shows it. *Reading:*
+  `GET /v1/calendars/{id}/events/{eventId}/photo` signs the link for an active member of
+  the calendar, for the picture that event shows now. A member who may not edit the event
+  may still see its photo. The old picture is removed when a photo is replaced or removed
+  and when the event is deleted. On the phone a picked photo shows at once from its file,
+  goes up during the sync after the event's create has landed, and the path is then
+  swapped for the reference by an edit like any other.
 - **Limits** live in core (`pictures.ts`): JPEG, PNG or WebP, 5 MB. The phone shrinks a
   picked picture to 1600 px on its long side and saves it as a JPEG at 0.8 before sending,
   so what it sends is a few hundred kilobytes and never a HEIC. There is no resizing Lambda
@@ -588,6 +604,7 @@ cancelledAt?, cancelledBy?
 location: { name, address, lat, lng, placeId? }   # structured, never a bare string
 ticketsRequired: bool
 ticketUrl: string?
+imageKey: string?                            # the photo: pic:{cid}/… or a bundled key — §3.4
 allowSuggestions: bool                       # default true, set by the event author
 createdBy, createdAt                         # the current author — reassignable, §8.4
 originalCreatedBy?                           # set only when an event has been claimed
@@ -1749,6 +1766,7 @@ assumption, and an amendment from a mistake.
 | 43 | A resource's existence is gated on declared intent, never on whether a credential is present; identifiers come from SSM under a `public` prefix the CI plan role may read | §3.2, §3.6 |
 | 44 | Display name and handle are account-held on the profile item; handle uniqueness is a conditional put on a `HANDLE#{handle}` claim, 409 when taken | §3.2 |
 | 45 | Uploaded pictures are private: one bucket with no public path, a presigned POST to send, and a five-minute link signed only for members of the calendar. Replaces the public `/media/*` path. Compression is on the phone, not in a Lambda | §3.4 |
+| 47 | An event's photo is an uploaded picture like a cover: set as `imageKey` by whoever may edit the event, read by every member of its calendar. The profile picture is not, because it belongs to an account and not a calendar, so who may see it is a separate decision | §3.4 |
 
 ---
 
