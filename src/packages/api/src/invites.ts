@@ -1,0 +1,761 @@
+/**
+ * The invite link, and the way into a calendar (§7.1, §8.4, decision 49).
+ *
+ * This is the only code that makes somebody a member of a calendar they did
+ * not create, so the rules are worth having in one paragraph:
+ *
+ *   - A link is made, and replaced, by whoever `canInvite` says may: an owner,
+ *     or a member when the calendar lets members invite. Never for a person's
+ *     own plans (decision 48).
+ *   - A calendar has at most one live link, and which one is a single
+ *     attribute on its META item (`inviteId`, the hash of the token). Whether
+ *     a token still works is therefore one comparison, and replacing the link
+ *     is one write that every older copy fails from that moment.
+ *   - The joiner sends a token and nothing else. Which calendar they are
+ *     asking about is whatever the token's own item says, so a token cannot
+ *     be pointed at another calendar: there is nowhere to say which.
+ *   - Whether they are let straight in is `joinNeedsApproval`, the same rule
+ *     the phone draws from. A person who was removed before always waits.
+ *   - Everything a caller outside the calendar can be told is in
+ *     `InvitePreview`. Every refusal to them is the same 404.
+ *
+ * THE TOKEN IS OPAQUE, NOT SIGNED. §7 sketched a signed token that a phone
+ * could check with no network. A phone that is not in the calendar holds
+ * nothing to show for it, so the check would save no request, and a signing
+ * key is infrastructure this does not need. Sixteen bytes from the system's
+ * random source, looked up by hash, is the whole mechanism.
+ *
+ * NO TRANSACTIONS, for the reason createCalendar gives: the test engine has
+ * none. Each operation is instead ordered so that stopping halfway leaves
+ * something harmless (a link nothing points at, a request beside a membership
+ * that already exists) and repeating it finishes the job.
+ */
+
+import { createHash, randomBytes } from "node:crypto";
+
+import type {
+  CalendarId,
+  CalendarItem,
+  Instant,
+  InviteItem,
+  JoinRequestItem,
+  MembershipItem,
+  UserId,
+  UserProfileItem,
+} from "@calder/core";
+import {
+  GSI1_KEYS,
+  SK,
+  SK_PREFIX,
+  calendarPk,
+  canInvite,
+  invitePk,
+  isActiveMember,
+  isOwnPlansCalendarId,
+  isOwner,
+  joinNeedsApproval,
+  userPk,
+} from "@calder/core";
+import type { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
+import {
+  DeleteCommand,
+  GetCommand,
+  PutCommand,
+  QueryCommand,
+  UpdateCommand,
+} from "@aws-sdk/lib-dynamodb";
+
+import { type Granted, accessTo } from "./access.js";
+import { client } from "./db.js";
+
+const isConditionFailure = (cause: unknown): boolean =>
+  cause instanceof Error && cause.name === "ConditionalCheckFailedException";
+
+interface Fail<S extends number> {
+  readonly ok: false;
+  readonly status: S;
+  readonly detail: string;
+}
+
+/**
+ * Lower-case hex and nothing else, so the link survives being pasted into any
+ * chat app: no character a messenger reads as formatting or trims off the end
+ * of a link, and nothing that changes if somebody's keyboard changes its case.
+ * 128 bits is far past guessing over a network.
+ */
+const TOKEN_BYTES = 16;
+const TOKEN_SHAPE = /^[0-9a-f]{32}$/;
+
+/** A link's id: what the table is keyed by and what other items refer to. */
+export const inviteIdOf = (token: string): string =>
+  createHash("sha256").update(token).digest("hex");
+
+// --- the link ----------------------------------------------------------------
+
+/** What somebody who may invite is shown. */
+export interface InviteLink {
+  readonly token: string;
+  readonly createdAt: Instant;
+  readonly createdBy: UserId;
+  readonly uses: number;
+}
+
+export type LinkResult =
+  | { readonly ok: true; readonly made: boolean; readonly link: InviteLink }
+  | Fail<403 | 404 | 409>;
+
+const linkOf = (invite: InviteItem): InviteLink => ({
+  token: invite.token,
+  createdAt: invite.createdAt,
+  createdBy: invite.createdBy,
+  uses: invite.useCount,
+});
+
+/** The caller, if they may hand out this calendar's link. */
+async function inviter(
+  table: string,
+  calendarId: CalendarId,
+  actor: UserId,
+  db: DynamoDBDocumentClient,
+): Promise<Granted | Fail<403 | 404 | 409>> {
+  const access = await accessTo(table, calendarId, actor, db);
+  if (!access.ok) return { ok: false, status: 404, detail: access.detail };
+  // After the membership check, so this sentence is only ever said to the
+  // person whose plans they are.
+  if (isOwnPlansCalendarId(calendarId)) {
+    return { ok: false, status: 409, detail: "nobody can be invited to your own plans" };
+  }
+  if (!canInvite(access.calendar, access.membership)) {
+    return { ok: false, status: 403, detail: "only an owner may invite people to this calendar" };
+  }
+  return access;
+}
+
+async function readInvite(
+  table: string,
+  inviteId: string | undefined,
+  db: DynamoDBDocumentClient,
+): Promise<InviteItem | undefined> {
+  if (inviteId === undefined) return undefined;
+  const got = await db.send(
+    new GetCommand({
+      TableName: table,
+      Key: { PK: invitePk(inviteId), SK: SK.meta() },
+      ConsistentRead: true,
+    }),
+  );
+  return got.Item as InviteItem | undefined;
+}
+
+const forget = (table: string, inviteId: string, db: DynamoDBDocumentClient): Promise<unknown> =>
+  db.send(new DeleteCommand({ TableName: table, Key: { PK: invitePk(inviteId), SK: SK.meta() } }));
+
+/**
+ * Make a link and point the calendar at it, or null when the calendar's link
+ * is no longer the one this was told it was replacing.
+ *
+ * The link's item first and the pointer second. Stopping between the two
+ * leaves an item no calendar names, which is a token that opens nothing. The
+ * other order would leave a calendar naming a link that does not exist, and
+ * every phone drawing a code nobody can use.
+ *
+ * The pointer is conditional on what it held before, so two people making or
+ * replacing the link at once cannot both believe theirs is the live one.
+ */
+async function mint(
+  table: string,
+  calendarId: CalendarId,
+  actor: UserId,
+  replacing: string | undefined,
+  now: Instant,
+  db: DynamoDBDocumentClient,
+): Promise<InviteItem | null> {
+  const token = randomBytes(TOKEN_BYTES).toString("hex");
+  const inviteId = inviteIdOf(token);
+  const invite: InviteItem = {
+    PK: invitePk(inviteId),
+    SK: SK.meta(),
+    entityType: "invite",
+    calendarId,
+    token,
+    createdBy: actor,
+    createdAt: now,
+    useCount: 0,
+  };
+
+  await db.send(
+    new PutCommand({
+      TableName: table,
+      Item: invite,
+      ConditionExpression: "attribute_not_exists(PK)",
+    }),
+  );
+
+  try {
+    await db.send(
+      new UpdateCommand({
+        TableName: table,
+        Key: { PK: calendarPk(calendarId), SK: SK.meta() },
+        // The version is left alone. This is not an edit of the calendar's
+        // settings, and raising it would refuse whatever settings edit some
+        // phone has queued against the version it last saw (§5.4).
+        UpdateExpression: "SET #inviteId = :inviteId",
+        ConditionExpression:
+          replacing === undefined
+            ? "#status = :active AND attribute_not_exists(#inviteId)"
+            : "#status = :active AND #inviteId = :replacing",
+        ExpressionAttributeNames: { "#inviteId": "inviteId", "#status": "status" },
+        ExpressionAttributeValues: {
+          ":inviteId": inviteId,
+          ":active": "active",
+          ...(replacing === undefined ? {} : { ":replacing": replacing }),
+        },
+      }),
+    );
+  } catch (cause) {
+    await forget(table, inviteId, db).catch(() => undefined);
+    if (!isConditionFailure(cause)) throw cause;
+    return null;
+  }
+
+  // The one it replaced is dead already, since nothing points at it. Removing
+  // it is tidying, and a failure to tidy must not undo the replacement.
+  if (replacing !== undefined) await forget(table, replacing, db).catch(() => undefined);
+  return invite;
+}
+
+/**
+ * The calendar's link, made now if it has none.
+ *
+ * Asking is how a phone gets the link at all: the token is in no feed, so the
+ * second owner, and the first owner's new phone, come here and are shown the
+ * same link the first one is already handing round. That is also why this
+ * never replaces a link that exists, however often it is asked.
+ */
+export async function inviteLink(
+  table: string,
+  calendarId: CalendarId,
+  actor: UserId,
+  now: Instant,
+  db: DynamoDBDocumentClient = client(),
+): Promise<LinkResult> {
+  const access = await inviter(table, calendarId, actor, db);
+  if (!access.ok) return access;
+
+  // Twice at most. The second time is for having lost a race to make the
+  // first link: the other person's is read and returned.
+  let calendar: CalendarItem | undefined = access.calendar;
+  for (let attempt = 0; attempt < 2 && calendar !== undefined; attempt += 1) {
+    const live = await readInvite(table, calendar.inviteId, db);
+    if (live !== undefined) return { ok: true, made: false, link: linkOf(live) };
+
+    const made = await mint(table, calendarId, actor, calendar.inviteId, now, db);
+    if (made !== null) return { ok: true, made: true, link: linkOf(made) };
+
+    const again = await db.send(
+      new GetCommand({
+        TableName: table,
+        Key: { PK: calendarPk(calendarId), SK: SK.meta() },
+        ConsistentRead: true,
+      }),
+    );
+    calendar = again.Item as CalendarItem | undefined;
+  }
+  return { ok: false, status: 409, detail: "the link changed while it was being made; ask again" };
+}
+
+/**
+ * A new link in place of the old one, which stops working as this returns.
+ *
+ * Each call makes another, so a phone that never heard the answer asks for
+ * the link (above) and does not send this again.
+ */
+export async function replaceInviteLink(
+  table: string,
+  calendarId: CalendarId,
+  actor: UserId,
+  now: Instant,
+  db: DynamoDBDocumentClient = client(),
+): Promise<LinkResult> {
+  const access = await inviter(table, calendarId, actor, db);
+  if (!access.ok) return access;
+
+  const made = await mint(table, calendarId, actor, access.calendar.inviteId, now, db);
+  if (made === null) {
+    return { ok: false, status: 409, detail: "somebody else has just replaced the link" };
+  }
+  return { ok: true, made: true, link: linkOf(made) };
+}
+
+// --- arriving with a link ----------------------------------------------------
+
+interface Resolved {
+  readonly inviteId: string;
+  readonly invite: InviteItem;
+  readonly calendar: CalendarItem;
+}
+
+/**
+ * The calendar a token opens, or null.
+ *
+ * Null for every reason alike: not a token, never issued, replaced, the
+ * calendar deleted. The caller turns all of them into one 404, because the
+ * difference between "replaced" and "never existed" is information about a
+ * calendar the caller is not in.
+ *
+ * The read of META is consistent. A replaced link has to stop working when
+ * the person replacing it is told it has, not a moment later.
+ */
+async function resolve(
+  table: string,
+  token: unknown,
+  db: DynamoDBDocumentClient,
+): Promise<Resolved | null> {
+  if (typeof token !== "string" || !TOKEN_SHAPE.test(token)) return null;
+  const inviteId = inviteIdOf(token);
+
+  const invite = await readInvite(table, inviteId, db);
+  if (invite === undefined) return null;
+  // Nobody is invited to a person's own plans (decision 48). No link can be
+  // made for one, so this is only ever true of an item something else put
+  // there, which is exactly when it matters.
+  if (isOwnPlansCalendarId(invite.calendarId)) return null;
+
+  const meta = await db.send(
+    new GetCommand({
+      TableName: table,
+      Key: { PK: calendarPk(invite.calendarId), SK: SK.meta() },
+      ConsistentRead: true,
+    }),
+  );
+  const calendar = meta.Item as CalendarItem | undefined;
+  if (calendar === undefined || calendar.status !== "active") return null;
+  if (calendar.inviteId !== inviteId) return null;
+
+  return { inviteId, invite, calendar };
+}
+
+async function read<T>(
+  table: string,
+  pk: string,
+  sk: string,
+  db: DynamoDBDocumentClient,
+): Promise<T | undefined> {
+  const got = await db.send(
+    new GetCommand({ TableName: table, Key: { PK: pk, SK: sk }, ConsistentRead: true }),
+  );
+  return got.Item as T | undefined;
+}
+
+/** How many items under a prefix are active. Members, and events. */
+async function countActive(
+  table: string,
+  calendarId: CalendarId,
+  prefix: string,
+  db: DynamoDBDocumentClient,
+): Promise<number> {
+  let count = 0;
+  let cursor: Record<string, unknown> | undefined;
+  do {
+    const page = await db.send(
+      new QueryCommand({
+        TableName: table,
+        KeyConditionExpression: "PK = :pk AND begins_with(SK, :prefix)",
+        FilterExpression: "#status = :active",
+        ExpressionAttributeNames: { "#status": "status" },
+        ExpressionAttributeValues: {
+          ":pk": calendarPk(calendarId),
+          ":prefix": prefix,
+          ":active": "active",
+        },
+        Select: "COUNT",
+        ...(cursor === undefined ? {} : { ExclusiveStartKey: cursor }),
+      }),
+    );
+    count += page.Count ?? 0;
+    cursor = page.LastEvaluatedKey;
+  } while (cursor !== undefined);
+  return count;
+}
+
+/**
+ * Everything somebody holding a link is told before they are in.
+ *
+ * A link is forwarded and screenshotted, so this has to be safe in the hands
+ * of a stranger (§3.5): the calendar's name and dates, how many people and
+ * events, and the name of whoever made the link. No member list, no event,
+ * and no calendar id unless the caller is already a member and so has it.
+ */
+export interface InvitePreview {
+  readonly name: string;
+  readonly mode: CalendarItem["mode"];
+  readonly startDate?: string;
+  readonly endDate?: string;
+  readonly memberCount: number;
+  readonly eventCount: number;
+  /** Empty when the provider never gave them a name. */
+  readonly invitedByName: string;
+  /** For THIS caller: true for anybody who was removed before (§8.4). */
+  readonly requiresApproval: boolean;
+  readonly alreadyMember: boolean;
+  readonly requestPending: boolean;
+  readonly calendarId?: CalendarId;
+}
+
+export type PreviewResult =
+  | { readonly ok: true; readonly invite: InvitePreview }
+  | Fail<404>;
+
+const GONE: Fail<404> = { ok: false, status: 404, detail: "no such invite" };
+
+export async function previewInvite(
+  table: string,
+  token: unknown,
+  actor: UserId,
+  db: DynamoDBDocumentClient = client(),
+): Promise<PreviewResult> {
+  const found = await resolve(table, token, db);
+  if (found === null) return GONE;
+  const { invite, calendar } = found;
+  const pk = calendarPk(invite.calendarId);
+
+  const [members, events, mine, request, maker] = await Promise.all([
+    countActive(table, invite.calendarId, SK_PREFIX.member, db),
+    countActive(table, invite.calendarId, SK_PREFIX.event, db),
+    read<MembershipItem>(table, pk, SK.member(actor), db),
+    read<JoinRequestItem>(table, pk, SK.joinRequest(actor), db),
+    read<MembershipItem>(table, pk, SK.member(invite.createdBy), db),
+  ]);
+
+  const alreadyMember = isActiveMember(mine);
+  return {
+    ok: true,
+    invite: {
+      name: calendar.name,
+      mode: calendar.mode,
+      ...(calendar.startDate === undefined ? {} : { startDate: calendar.startDate }),
+      ...(calendar.endDate === undefined ? {} : { endDate: calendar.endDate }),
+      memberCount: members,
+      eventCount: events,
+      invitedByName: maker?.displayName ?? "",
+      requiresApproval: joinNeedsApproval(calendar, mine),
+      alreadyMember,
+      requestPending: !alreadyMember && request !== undefined,
+      ...(alreadyMember ? { calendarId: invite.calendarId } : {}),
+    },
+  };
+}
+
+/**
+ * Make somebody an active member. The one place that does.
+ *
+ * Every way in ends here, so the rules that must hold for all of them are
+ * here and not in the routes: never a person's own plans, and always as a
+ * member. Somebody who owned the calendar, left and came back does not come
+ * back owning it; that would make a link a way to recover a role an owner
+ * may since have had good reason to be glad was gone.
+ *
+ * A first arrival is a conditional put. A return is an update of the item
+ * that was kept for their name (§8.4): active again, the index keys back so
+ * the calendar is in their list, the dates of the departure dropped, and
+ * `wasRemoved` left as it was, since that is the part meant to outlast it.
+ *
+ * Already a member is success and changes nothing, so a repeat is harmless.
+ * Null only for a person's own plans.
+ */
+async function admit(
+  table: string,
+  calendarId: CalendarId,
+  userId: UserId,
+  displayName: string,
+  via: { readonly invitedBy?: UserId | undefined; readonly inviteId?: string | undefined },
+  now: Instant,
+  db: DynamoDBDocumentClient,
+): Promise<MembershipItem | null> {
+  if (isOwnPlansCalendarId(calendarId)) return null;
+
+  const key = { PK: calendarPk(calendarId), SK: SK.member(userId) };
+  const index = GSI1_KEYS.membership(userId, calendarId);
+  const fresh: MembershipItem = {
+    ...key,
+    entityType: "membership",
+    ...index,
+    calendarId,
+    userId,
+    role: "member",
+    status: "active",
+    displayName,
+    joinedAt: now,
+    wasRemoved: false,
+    lastSeenSeq: 0,
+    notifyMuted: false,
+    ...(via.invitedBy === undefined ? {} : { invitedBy: via.invitedBy }),
+    ...(via.inviteId === undefined ? {} : { viaInviteToken: via.inviteId }),
+  };
+
+  try {
+    await db.send(
+      new PutCommand({
+        TableName: table,
+        Item: fresh,
+        ConditionExpression: "attribute_not_exists(SK)",
+      }),
+    );
+    return fresh;
+  } catch (cause) {
+    if (!isConditionFailure(cause)) throw cause;
+  }
+
+  const sets = [
+    "#status = :active",
+    "#role = :member",
+    "#joinedAt = :now",
+    "GSI1PK = :gsi1pk",
+    "GSI1SK = :gsi1sk",
+  ];
+  const names: Record<string, string> = {
+    "#status": "status",
+    "#role": "role",
+    "#joinedAt": "joinedAt",
+    "#leftAt": "leftAt",
+    "#removedAt": "removedAt",
+  };
+  const values: Record<string, unknown> = {
+    ":active": "active",
+    ":member": "member",
+    ":now": now,
+    ":gsi1pk": index.GSI1PK,
+    ":gsi1sk": index.GSI1SK,
+  };
+  // The name they go by now, unless there is none to give, in which case the
+  // one the item already holds is better than a blank.
+  const optional: [string, string | undefined][] = [
+    ["displayName", displayName === "" ? undefined : displayName],
+    ["invitedBy", via.invitedBy],
+    ["viaInviteToken", via.inviteId],
+  ];
+  for (const [attribute, value] of optional) {
+    if (value === undefined) continue;
+    sets.push(`#${attribute} = :${attribute}`);
+    names[`#${attribute}`] = attribute;
+    values[`:${attribute}`] = value;
+  }
+
+  try {
+    const done = await db.send(
+      new UpdateCommand({
+        TableName: table,
+        Key: key,
+        UpdateExpression: `SET ${sets.join(", ")} REMOVE #leftAt, #removedAt`,
+        ConditionExpression: "#status <> :active",
+        ExpressionAttributeNames: names,
+        ExpressionAttributeValues: values,
+        ReturnValues: "ALL_NEW",
+      }),
+    );
+    return done.Attributes as MembershipItem;
+  } catch (cause) {
+    if (!isConditionFailure(cause)) throw cause;
+    // Active already: somebody let them in a moment ago. Theirs stands.
+    return (await read<MembershipItem>(table, key.PK, key.SK, db)) ?? null;
+  }
+}
+
+/**
+ * Count a use of the link. Best effort: by now the person is in, or at the
+ * door, and a count that is one short is not worth failing that for. The
+ * condition is so a link replaced a moment ago is not brought back as an
+ * item holding nothing but a number.
+ */
+const countUse = (table: string, inviteId: string, db: DynamoDBDocumentClient): Promise<unknown> =>
+  db
+    .send(
+      new UpdateCommand({
+        TableName: table,
+        Key: { PK: invitePk(inviteId), SK: SK.meta() },
+        UpdateExpression: "ADD useCount :one",
+        ConditionExpression: "attribute_exists(PK)",
+        ExpressionAttributeValues: { ":one": 1 },
+      }),
+    )
+    .catch(() => undefined);
+
+export type JoinResult =
+  | {
+      readonly ok: true;
+      readonly outcome: "joined" | "already";
+      readonly calendar: CalendarItem;
+      readonly membership: MembershipItem;
+    }
+  | { readonly ok: true; readonly outcome: "requested" }
+  | Fail<404>;
+
+/**
+ * Use a link: come in, or ask to.
+ *
+ * `claimedName` is the sign-in provider's name for the caller, used only when
+ * their profile has none. The profile's is the one they chose, and it is what
+ * an owner has to recognise in "Waiting to join"; Apple's is often blank.
+ *
+ * Repeating this is harmless at every step. Already in: told so. Already
+ * waiting: the first request stands, with the time it was first made. A link
+ * is counted as used once for each person it brings to the door.
+ */
+export async function joinByInvite(
+  table: string,
+  token: unknown,
+  actor: UserId,
+  claimedName: string,
+  now: Instant,
+  db: DynamoDBDocumentClient = client(),
+): Promise<JoinResult> {
+  const found = await resolve(table, token, db);
+  if (found === null) return GONE;
+  const { inviteId, invite, calendar } = found;
+  const calendarId = invite.calendarId;
+  const pk = calendarPk(calendarId);
+
+  const [prior, profile] = await Promise.all([
+    read<MembershipItem>(table, pk, SK.member(actor), db),
+    read<UserProfileItem>(table, userPk(actor), SK.profile(), db),
+  ]);
+  if (prior !== undefined && isActiveMember(prior)) {
+    return { ok: true, outcome: "already", calendar, membership: prior };
+  }
+
+  const chosen = typeof profile?.displayName === "string" ? profile.displayName.trim() : "";
+  const displayName = chosen === "" ? claimedName : chosen;
+
+  if (joinNeedsApproval(calendar, prior)) {
+    const request: JoinRequestItem = {
+      PK: pk,
+      SK: SK.joinRequest(actor),
+      entityType: "joinRequest",
+      ...GSI1_KEYS.joinRequest(actor, calendarId),
+      calendarId,
+      userId: actor,
+      displayName,
+      requestedAt: now,
+      viaInviteToken: inviteId,
+      invitedBy: invite.createdBy,
+      previouslyRemoved: prior?.wasRemoved === true,
+    };
+    try {
+      await db.send(
+        new PutCommand({
+          TableName: table,
+          Item: request,
+          ConditionExpression: "attribute_not_exists(SK)",
+        }),
+      );
+      await countUse(table, inviteId, db);
+    } catch (cause) {
+      if (!isConditionFailure(cause)) throw cause;
+    }
+    return { ok: true, outcome: "requested" };
+  }
+
+  const membership = await admit(
+    table,
+    calendarId,
+    actor,
+    displayName,
+    { invitedBy: invite.createdBy, inviteId },
+    now,
+    db,
+  );
+  if (membership === null) return GONE;
+  await countUse(table, inviteId, db);
+  return { ok: true, outcome: "joined", calendar, membership };
+}
+
+// --- answering somebody at the door -------------------------------------------
+
+export type AdmitResult =
+  | { readonly ok: true; readonly membership: MembershipItem }
+  | Fail<403 | 404 | 409>;
+
+/**
+ * An owner lets in somebody who asked.
+ *
+ * Only somebody who asked. There is no adding a person who has not, because
+ * a membership puts a calendar in that person's list, and that is theirs to
+ * want. Already a member is success, since the queue repeats a write until
+ * it is told so (§5.3).
+ *
+ * The membership first and the request's removal second: stopping between
+ * the two leaves a request beside an active member, which the repeat tidies.
+ */
+export async function approveJoin(
+  table: string,
+  calendarId: CalendarId,
+  actor: UserId,
+  userId: UserId,
+  now: Instant,
+  db: DynamoDBDocumentClient = client(),
+): Promise<AdmitResult> {
+  const access = await accessTo(table, calendarId, actor, db);
+  if (!access.ok) return { ok: false, status: 404, detail: access.detail };
+  if (!isOwner(access.membership)) {
+    return { ok: false, status: 403, detail: "only an owner may let somebody in" };
+  }
+
+  const pk = calendarPk(calendarId);
+  const [target, request] = await Promise.all([
+    read<MembershipItem>(table, pk, SK.member(userId), db),
+    read<JoinRequestItem>(table, pk, SK.joinRequest(userId), db),
+  ]);
+  const tidy = (): Promise<unknown> =>
+    db.send(new DeleteCommand({ TableName: table, Key: { PK: pk, SK: SK.joinRequest(userId) } }));
+
+  if (target !== undefined && isActiveMember(target)) {
+    if (request !== undefined) await tidy();
+    return { ok: true, membership: target };
+  }
+  if (request === undefined) {
+    return { ok: false, status: 404, detail: "nobody with that id has asked to join" };
+  }
+
+  const membership = await admit(
+    table,
+    calendarId,
+    userId,
+    request.displayName,
+    { invitedBy: request.invitedBy, inviteId: request.viaInviteToken },
+    now,
+    db,
+  );
+  if (membership === null) {
+    return { ok: false, status: 409, detail: "nobody can be invited to your own plans" };
+  }
+  await tidy();
+  return { ok: true, membership };
+}
+
+export type DeclineResult = { readonly ok: true } | Fail<403 | 404>;
+
+/**
+ * An owner says no. The request goes and nothing else changes: declining is
+ * not removal, so it leaves no mark on the person, and they may ask again
+ * with a link that still works (§8.4). Nothing to decline is success.
+ */
+export async function declineJoin(
+  table: string,
+  calendarId: CalendarId,
+  actor: UserId,
+  userId: UserId,
+  db: DynamoDBDocumentClient = client(),
+): Promise<DeclineResult> {
+  const access = await accessTo(table, calendarId, actor, db);
+  if (!access.ok) return { ok: false, status: 404, detail: access.detail };
+  if (!isOwner(access.membership)) {
+    return { ok: false, status: 403, detail: "only an owner may turn somebody away" };
+  }
+  await db.send(
+    new DeleteCommand({
+      TableName: table,
+      Key: { PK: calendarPk(calendarId), SK: SK.joinRequest(userId) },
+    }),
+  );
+  return { ok: true };
+}

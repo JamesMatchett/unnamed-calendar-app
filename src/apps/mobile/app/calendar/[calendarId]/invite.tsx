@@ -1,5 +1,6 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useLocalSearchParams } from "expo-router";
+import { useEffect, useState } from "react";
 import { Alert, Pressable, ScrollView, Text, View } from "react-native";
 import QRCode from "react-native-qrcode-svg";
 
@@ -9,10 +10,10 @@ import {
   getInviteLink,
   listMembers,
   myMembership,
-  rotateInviteLink,
 } from "@/db/repo";
 import { SITE } from "@/config";
 import { OWN_PLANS_ID } from "@/db/seed";
+import { type Unanswered, fetchInviteLink, linkProblem } from "@/lib/invites";
 import { shareLink } from "@/lib/share";
 import { useQuery } from "@/lib/useQuery";
 import { radius, space, type, useTheme } from "@/theme";
@@ -30,6 +31,10 @@ const inviteUrl = (token: string) => `${SITE}/join/${token}`;
  * One rotating link for the whole calendar rather than one per person: groups
  * paste links into group chats and six people tap them, and per-person tokens
  * fight that. Attribution still works because the token records who made it.
+ *
+ * The link is the server's (decision 49). Opening this screen asks for it, so
+ * every owner's phone draws the same code, and the copy kept on this phone is
+ * only there so the code can be drawn before the answer arrives.
  */
 export default function InviteScreen() {
   const t = useTheme();
@@ -39,6 +44,26 @@ export default function InviteScreen() {
   const members = useQuery(`members:${calendarId}`, () => listMembers(calendarId));
   const me = useQuery(`me:${calendarId}`, () => myMembership(calendarId));
   const link = useQuery(`link:${calendarId}`, () => getInviteLink(calendarId));
+
+  const mayInvite =
+    calendar !== null &&
+    me !== null &&
+    calendarId !== OWN_PLANS_ID &&
+    (me.role === "owner" || calendar.allow_member_invites === 1);
+
+  // Why the server gave no link, when it did not. Null while asking, and once
+  // it has answered.
+  const [problem, setProblem] = useState<Unanswered | null>(null);
+  useEffect(() => {
+    if (!mayInvite) return;
+    let current = true;
+    void fetchInviteLink(calendarId).then((answer) => {
+      if (current) setProblem(answer.ok ? null : answer.why);
+    });
+    return () => {
+      current = false;
+    };
+  }, [calendarId, mayInvite]);
 
   if (!calendar || !me) {
     return <EmptyState title="Not found" body="This calendar is no longer available." />;
@@ -56,9 +81,6 @@ export default function InviteScreen() {
     );
   }
 
-  const mayInvite =
-    me.role === "owner" || calendar.allow_member_invites === 1;
-
   if (!mayInvite) {
     return (
       <>
@@ -70,7 +92,15 @@ export default function InviteScreen() {
     );
   }
 
-  const current = link ?? rotateInviteLink(calendarId);
+  if (!link) {
+    return problem === null ? (
+      <EmptyState title="Making a link" body="One moment." />
+    ) : (
+      <EmptyState title="No link yet" body={linkProblem(problem)} />
+    );
+  }
+
+  const current = link;
   const url = inviteUrl(current.token);
 
   const share = () => {
@@ -90,7 +120,10 @@ export default function InviteScreen() {
         {
           text: "Replace",
           style: "destructive",
-          onPress: () => rotateInviteLink(calendarId),
+          onPress: () =>
+            void fetchInviteLink(calendarId, true).then((answer) => {
+              if (!answer.ok) Alert.alert("The link wasn't replaced", linkProblem(answer.why));
+            }),
         },
       ],
     );

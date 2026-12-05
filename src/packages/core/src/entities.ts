@@ -151,6 +151,14 @@ export interface CalendarItem extends BaseItem {
   readonly sourceFestId?: FestivalId;
   /** Rotatable secret in the read-only ICS feed URL (§5.7). */
   readonly icsToken: string;
+  /**
+   * Which invite link is live: the SHA-256 of its token, never the token.
+   * Absent when the calendar has no link. This one attribute is the whole of
+   * "does this link still work": replacing the link is one write here, and
+   * every older copy stops matching (§7.1, decision 49). Every member's phone
+   * is sent this item, which is why it must not hold the token itself.
+   */
+  readonly inviteId?: string;
   /** 30-day restorable soft delete (§8.5). */
   readonly status: "active" | "deleted";
   readonly deletedAt?: Instant;
@@ -196,6 +204,11 @@ export interface MembershipItem extends BaseItem {
    */
   readonly wasRemoved: boolean;
   readonly invitedBy?: UserId;
+  /**
+   * The id of the link they came in by (the hash, as `inviteId` above), so an
+   * owner replacing a leaked link can see who arrived through it. Named for
+   * the token and never holding it: every member is sent this item.
+   */
   readonly viaInviteToken?: string;
   /** Server-side sync watermark, so unread badges agree across devices. */
   readonly lastSeenSeq: number;
@@ -372,9 +385,19 @@ export interface ChangeLogItem extends BaseItem {
   readonly payload?: unknown;
 }
 
+/**
+ * A calendar's invite link. Keyed by the hash of its token, in a partition of
+ * its own so that it never reaches the change feed: the token is what lets a
+ * stranger ask to come in, and only somebody who may invite is handed it.
+ */
 export interface InviteItem extends BaseItem {
   readonly entityType: "invite";
   readonly calendarId: CalendarId;
+  /**
+   * Kept, although the key is its hash, because everybody who may invite has
+   * to be shown the same link on every phone they own (decision 49).
+   */
+  readonly token: string;
   readonly createdBy: UserId;
   readonly createdAt: Instant;
   readonly maxUses?: number;
@@ -397,7 +420,10 @@ export interface JoinRequestItem extends BaseItem {
   readonly userId: UserId;
   readonly displayName: string;
   readonly requestedAt: Instant;
+  /** The link's id, as on a membership. Never the token. */
   readonly viaInviteToken?: string;
+  /** Whose link it was, carried over to the membership when they are let in. */
+  readonly invitedBy?: UserId;
   /** Shown in the approval prompt when this user was removed before (§8.4). */
   readonly previouslyRemoved: boolean;
 }
