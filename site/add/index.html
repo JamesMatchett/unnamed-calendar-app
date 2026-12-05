@@ -7,7 +7,8 @@
   <meta name="robots" content="noindex">
   <meta name="description" content="Plan things with the people you actually go places with.">
   <!--
-    Where https://calandder.com/add/<handle>?n=<name> lands in a BROWSER.
+    Where https://calandder.com/add/<handle> lands in a BROWSER. A code made
+    by an older build of the app also carries ?n=<name>.
 
     On a phone with the app installed it never gets here at all: iOS and Android
     hand the URL straight to Cal&der, which is the point of a universal link and
@@ -56,7 +57,7 @@
     <div class="avatar" id="avatar" aria-hidden="true">&amp;</div>
     <h1 id="name">Someone</h1>
     <p class="handle" id="handle"></p>
-    <p class="lead">wants to plan things with you on Cal&amp;der.</p>
+    <p class="lead">Wants to plan things with you on Cal&amp;der.</p>
     <a id="cta" class="button" href="#">Get the app</a>
     <p class="other" id="other"></p>
     <p class="footnote">Once it is installed, open this link again and Cal&amp;der will offer to add them.</p>
@@ -68,8 +69,9 @@
       android: "https://play.google.com/store/apps/details?id=com.calandder.app",
     };
 
-    // The name rides in the query string because there is no server here to
-    // look one up from the other.
+    // The app no longer puts a name in the link, so most visits show the
+    // handle. An older code still carries one in the query string, and it is
+    // shown when it is there: there is no server here to look a name up.
     //
     // The handle is the segment AFTER "add", not simply the last one: on a bare /add or
     // /add/ the last segment is the word "add" itself, and taking it would

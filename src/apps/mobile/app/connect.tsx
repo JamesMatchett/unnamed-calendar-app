@@ -30,9 +30,9 @@ export default function ConnectScreen() {
 
   const handle = profile.handle.trim();
   const ready = handle.length > 0;
-  const url = ready ? friendUrl(handle, profile.displayName) : APP_INVITE_URL;
+  const url = ready ? friendUrl(handle) : APP_INVITE_URL;
 
-  const share = () => void shareMyLink(handle, profile.displayName);
+  const share = () => void shareMyLink(handle);
 
   return (
     <>
