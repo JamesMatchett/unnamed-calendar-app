@@ -21,35 +21,41 @@ is from that verified set unless it says "unverified". The evidence, with file a
 each, is in `testflight-audit.md` beside this file. Still to do, in "Audit not finished" at
 the end: three areas never read and two read but not re-checked.
 
-**Where this stands on 5 December 2026 (00:10 UTC): dev is back.** The AWS account had
-been closed for non-payment (suspended 4 November). It was paid and reopened on the evening
-of 4 December, and AWS brought the services back one at a time over about an hour. An
-early look found the hosted zones missing and the domain on hold; both righted themselves
-without anything being rebuilt.
+**Where this stands on 5 December 2026 (00:40 UTC): dev is back and whole.** The AWS
+account had been closed for non-payment (suspended 4 November). It was paid and reopened on
+the evening of 4 December, and AWS brought the services back one at a time over about an
+hour. An early look found the hosted zones missing and the domain on hold; both righted
+themselves without anything being rebuilt.
 
 | Thing | State |
 |---|---|
-| `https://api.dev.calandder.com/v1/health` | 200, at commit `035e1f0`. `/v1/config` returns the client id and `SignInWithApple` |
+| `https://api.dev.calandder.com/v1/health` | 200, at commit `2dc86c5` (PR #16 merged). The profile routes exist |
 | Domain registration | `ok` again. It was on `clientHold` from 4 December 20:10 UTC to 5 December 00:02 UTC, an account-level hold lifted by AWS |
 | Hosted zones `calandder.com` and `dev.calandder.com` | Restored by AWS with the same ids and name servers |
 | Cognito pool, Lambdas, API, certificate, CI roles, SSM parameters, Terraform state | Survived |
-| DynamoDB table `calder-dev-main` | Had been archived on 11 November (its key was unreachable from the 4th), which cannot be undone in place. Deleted and restored from the backup DynamoDB took when archiving: 23 items, checked identical. The backup `calder-dev-main$ArchivedTableBackup` is still there |
-| Change-log event source mapping | Still disabled, pointing at the old table's stream |
+| DynamoDB table `calder-dev-main` | Had been archived on 11 November (its key was unreachable from the 4th), which cannot be undone in place. Deleted and restored from the backup DynamoDB took when archiving: 23 items, checked identical. Stream, point-in-time recovery, TTL and tags are back on. The backup `calder-dev-main$ArchivedTableBackup` is still there |
+| Change-log event source mapping | New one, enabled, on the restored table's stream. It starts at `LATEST` and has processed nothing yet |
 
-A restore does not bring back the table's stream, point-in-time recovery, TTL or tags.
-Terraform puts those back and replaces the mapping, so **until the next apply, writes are
-stored but the change feed does not move**, which means sync between phones does not work.
+A restore does not bring back the table's stream, point-in-time recovery, TTL or tags, and
+the stream it gets when one is switched on has a new ARN. That last part is what made the
+merge of PR #16 half-apply: the change-log role's policy names the stream, CI cannot write
+IAM (`src/terraform/README.md`, "The apply role cannot manage IAM"), so CI put back the
+table settings and then failed on the policy and the mapping. Those two were applied from a
+laptop with `-target`. A full plan afterwards shows only the Apple identity provider diff,
+which is always there. **Anyone restoring this table again should expect the same
+two-step.**
+
+Nothing has written to the table since, so the change feed is proven wired, not proven
+working. The phone check below is the proof.
 
 In order:
 
-1. Read the fresh `plan (dev)` on PR #16, then merge it. CI applies: the table settings,
-   the mapping, and the profile routes. Check `/v1/health` reports the new commit.
-2. On a phone: sign in, make an event, see it arrive. Then the reinstall check for the
+1. On a phone: sign in, make an event, see it arrive. Then the reinstall check for the
    profile work.
-3. Build for TestFlight: the `testflight` profile, `usesAppleSignIn`, EAS login and init,
+2. Build for TestFlight: the `testflight` profile, `usesAppleSignIn`, EAS login and init,
    the App Store Connect record, a local Release build first (rest of T0).
-4. Then the join route (T1), or testers can sign in and do nothing together.
-5. So this cannot happen unnoticed again: a billing alarm and an uptime check (T3).
+3. Then the join route (T1), or testers can sign in and do nothing together.
+4. So this cannot happen unnoticed again: a billing alarm and an uptime check (T3).
 
 A Mac that looked the domain up while it was on hold may answer "could not resolve host"
 for a while. `sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder` clears it.
