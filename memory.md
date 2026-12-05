@@ -118,31 +118,33 @@ Do these in order. The first one may be urgent for a different reason: data.
       `/v1/config` before any Apple sheet opens (`src/apps/mobile/src/lib/auth.ts:109`), and
       so does the hourly token refresh. There is no `auth.dev` host: the sheet is on
       `calder-dev.auth.eu-west-2.amazoncognito.com`, which is not tied to the domain.
-- [ ] **Merge PR #16** (`claude/nice-kare-4af86f`: the profile routes, the review fixes in
-      `8e4fe75`, and these documents), so CI applies `GET`/`PUT /v1/me/profile` to dev.
-      Pushed and open since 3 December; `tests and checks` and `fmt and validate` pass,
-      `plan (dev)` fails only because AWS refuses CI. Without the merge a build never
-      stores the name and handle on the account, and a reinstall asks for them again.
-      Needs dev alive first, or the apply goes red. After the apply, do the reinstall
-      check on a phone: the profile fixes have never run on a device.
-- [ ] **Add a build profile that TestFlight will take and that talks to dev.** Neither
-      existing profile works: `preview` is `distribution: internal`, which is ad hoc signing
-      and is refused by App Store Connect; `production` compiles in `api.calandder.com`,
-      which does not exist (`src/apps/mobile/eas.json:16-29`). Add
-      `"testflight": { "distribution": "store", "autoIncrement": true, "env":
-      { "CALDER_ENV": "dev" } }` and a matching `submit.testflight`. The old recipe in this
-      file (`--profile preview`, then `eas submit`) was wrong.
+- [x] **Merge PR #16.** Merged 5 December (`2dc86c5`); dev serves `GET`/`PUT
+      /v1/me/profile`. CI's apply stopped halfway and two resources were applied by hand:
+      see the top of this section. Still owed: the reinstall check on a phone. The profile
+      fixes have never run on a device.
+- [x] **Add a build profile that TestFlight will take and that talks to dev.** Done:
+      `testflight` in `src/apps/mobile/eas.json` (`distribution: store`, `autoIncrement`,
+      `CALDER_ENV=dev`) with a `submit.testflight` beside it. Neither older profile works:
+      `preview` is ad hoc signing, which App Store Connect refuses, and `production`
+      compiles in `api.calandder.com`, which does not exist. Build with
+      `eas build --platform ios --profile testflight`, upload with
+      `eas submit --platform ios --profile testflight`.
 - [ ] **Initialise EAS.** (You) No Expo login on the Mac, no `eas` CLI, no
       `extra.eas.projectId` in `app.json`. `npx eas-cli login`, `eas init`, commit the id.
       Not needed if you archive from Xcode instead.
-- [ ] **Keep Sign in with Apple switched on at the App ID.** EAS syncs capabilities to the
-      app's entitlements and turns off ones the app does not declare. The app declares none
+- [x] **Keep Sign in with Apple switched on at the App ID.** EAS syncs capabilities to the
+      app's entitlements and turns off ones the app does not declare. The app declared none
       (sign-in is Cognito's web flow), but the App ID has it on by hand because the Services
-      ID hangs off it. Before the first EAS build add `"usesAppleSignIn": true` under `ios`
-      in `app.json`, or build with `EXPO_NO_CAPABILITY_SYNC=1`. Whether losing it would
-      break the Services ID was not tested.
+      ID hangs off it. Done: `app.json` now declares the entitlement
+      `com.apple.developer.applesignin` under `ios.entitlements`. This file used to say to
+      set `ios.usesAppleSignIn`; that only raises a warning unless
+      `expo-apple-authentication` is installed, and leaves the entitlements untouched.
+      After the first EAS build, look at the App ID once and confirm the capability is
+      still on. EAS will also switch Push Notifications on there, because
+      `expo-notifications` declares `aps-environment`. That is harmless.
 - [ ] **App Store Connect app record for `com.calandder.app`.** (You) Nothing records one.
-      Create it, then write its numeric id as `ascAppId` in the submit profile.
+      Create it, then write its numeric id as `ios.ascAppId` inside `submit.testflight` in
+      `eas.json`.
 - [ ] **Signing.** (You) No certificate, no provisioning profile and no archive on this
       Mac. The first `eas build` makes them after an Apple login with 2FA (team
       `K9S677LMQS`). Decline the push key: nothing sends remote push.
