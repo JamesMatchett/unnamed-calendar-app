@@ -1,35 +1,47 @@
+// Build profiles. Each one decides which environment the build belongs to by
+// setting CALDER_ENV, which app.config.ts turns into the API base URL that
+// ships in the bundle.
+//
+// These are real comments, not "//" keys as in app.json: the EAS CLI validates
+// this file against a schema and refuses any key it does not know, but it does
+// read JSON5.
 {
-  "//": "Build profiles. Each one decides which environment the build belongs to by setting CALDER_ENV, which app.config.ts turns into the API base URL that ships in the bundle.",
   "cli": {
-    "//appVersionSource": "Expo tracks the build number rather than the repository, so two builds from one commit do not collide and nobody has to remember to bump app.json.",
+    // Expo tracks the build number rather than the repository, so two builds
+    // from one commit do not collide and nobody has to remember to bump
+    // app.json.
     "appVersionSource": "remote"
   },
   "build": {
+    // A dev client on a device or simulator, talking to dev.
     "development": {
-      "//": "A dev client on a device or simulator, talking to dev.",
       "developmentClient": true,
       "distribution": "internal",
       "env": {
         "CALDER_ENV": "dev"
       }
     },
+    // A release build without the dev client, still pointed at dev. Signed ad
+    // hoc, so it installs on registered devices and cannot go to TestFlight.
     "preview": {
-      "//": "A release build without the dev client, still pointed at dev. This is the alpha shape: what a tester installs, before there is a prod environment to point anything at.",
       "distribution": "internal",
       "env": {
         "CALDER_ENV": "dev"
       }
     },
+    // What a tester installs from TestFlight today: store signing, pointed at
+    // dev. App Store Connect refuses the ad hoc signing that "internal"
+    // distribution gives, so preview cannot be uploaded, and production
+    // compiles in an API host that does not exist. Retire this once prod does.
     "testflight": {
-      "//": "What a tester installs from TestFlight today: store signing, pointed at dev. App Store Connect refuses the ad hoc signing that 'internal' distribution gives, so preview cannot be uploaded, and production compiles in an API host that does not exist. Retire this once prod does.",
       "distribution": "store",
       "autoIncrement": true,
       "env": {
         "CALDER_ENV": "dev"
       }
     },
+    // Store builds for the public. Pointed at prod, which does not exist yet.
     "production": {
-      "//": "Store builds for the public. Pointed at prod, which does not exist yet.",
       "autoIncrement": true,
       "env": {
         "CALDER_ENV": "prod"
@@ -37,7 +49,9 @@
     }
   },
   "submit": {
-    "//": "testflight needs ios.ascAppId, the numeric id of the App Store Connect record, once that record exists. Without it eas submit asks for an Apple login and looks the app up by bundle id.",
+    // testflight needs ios.ascAppId, the numeric id of the App Store Connect
+    // record, once that record exists. Without it eas submit asks for an Apple
+    // login and looks the app up by bundle id.
     "testflight": {},
     "production": {}
   }
