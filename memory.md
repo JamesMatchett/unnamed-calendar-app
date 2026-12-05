@@ -220,26 +220,34 @@ the tester build; wiring it is the slow fix.
 Found on the first phone run, 5 December:
 
 - [ ] **A calendar's cover picture is gone after a reinstall, and nobody else ever sees
-      it.** The picker returns a `file://` path inside the app's own folder
-      (`src/apps/mobile/src/lib/pickImage.ts`), that path is what gets queued, and the
-      server stores it as `coverImageUrl`. Seen on dev: the Berlin calendar's cover is a
-      `file://` path. Nothing uploads the picture (Architecture.md §3.4 is not built). The
-      path dies on reinstall and means nothing on another phone; an app update moves the
-      app's folder too, so it probably breaks then as well (not tested). Quick fix: never
-      send a local path to the server, ignore one that comes back, and show the
-      placeholder when the file is missing. Slow fix: upload it.
-- [ ] **Every reinstall adds another "My own plans".** A fresh install mints a new
-      personal calendar with a new id and queues its create (`ensureOwnPlans` in
-      `src/apps/mobile/src/db/seed.ts`); signing in then pulls back the ones earlier
-      installs made. Dev holds three for one account (25 October, and two from 5
-      December). The server also keeps no private flag, so the pulled ones are listed as
-      ordinary calendars with an Owner badge, not under Private. A second phone on the same
-      account would do the same.
-- [ ] **"Show my code, or invite someone" reads as two things and is one.** The link on
-      People opens the code screen (`app/connect.tsx`), where the share sheet is a second
-      button under the QR. Reported by the owner as both opening the same QR flow. Either
-      two rows, the second going straight to the share sheet, or a label that promises one
-      thing.
+      it.** Half done. The picker returns a `file://` path inside the app's own folder
+      (`src/apps/mobile/src/lib/pickImage.ts`), and that path was queued and stored by the
+      server as `coverImageUrl`. Now the phone does not send it, the server does not keep
+      one if sent (build 1 still sends them), the phone ignores the ones stored before
+      (`isDeviceOnlyCover` in core), and a picture that will not load is drawn as no
+      picture, not an empty box. What is left is the real fix: upload it (Architecture.md
+      §3.4 is not built). Until then a cover stays on the phone that picked it, and is lost
+      on reinstall. An app update moves the app's folder too, so it probably goes then as
+      well (not tested).
+- [x] **Every reinstall adds another "My own plans".** Fixed in code, not yet seen on a
+      phone. The calendar's id is derived from the account (`ownPlansCalendarId` in core)
+      and the phone re-keys to it at sign-in while its create is unsent (`adoptOwnPlansId`
+      in `src/apps/mobile/src/db/seed.ts`), so a reinstall or a second phone repeats a
+      create the server already holds. The server now keeps the private flag. An install
+      whose create went out under a minted id keeps that id, so the owner's account will
+      get one more on its next fresh install, and dev still holds the three un-flagged
+      ones from before: delete those by hand.
+- [x] **Anybody could become an owner of a calendar by repeating its create.** Found
+      while fixing the one above. `PUT /v1/calendars/{id}` wrote an owner's membership for
+      whoever asked. Only the person who made the calendar may repeat it now, and an
+      own-plans id is refused unless it is the caller's own.
+- [x] **"Show my code, or invite someone" reads as two things and is one.** Now two
+      links on People: "Show my code" opens the code, "Invite someone" opens the share
+      sheet. Not yet seen on a phone.
+- [x] **The Calendars list in date order.** Asked for by the owner on 5 December. One
+      list: earlier above, later below, opening centred on the trip under way; a calendar
+      with no dates sits at today (`calendarTimeline` in core). Private calendars have a
+      badge in place of their own section. Not yet seen on a phone.
 
 Wrong or lost data:
 
