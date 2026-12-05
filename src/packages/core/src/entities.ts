@@ -277,6 +277,13 @@ export interface RsvpAnswer {
   readonly status: RsvpStatus;
   readonly ticketStatus?: TicketStatus | null;
   /**
+   * Tickets this person holds beyond their own: the members each is for, and
+   * how many are for nobody yet. Their own ticket is `ticketStatus`, so it is
+   * never counted here as well. Absent means none. See tickets.ts.
+   */
+  readonly ticketsFor?: readonly string[];
+  readonly spareTickets?: number;
+  /**
    * Series defaults only. Stops "I'm going to all of these" from retroactively
    * answering for occurrences that have already happened (§5.5).
    */

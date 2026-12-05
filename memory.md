@@ -289,6 +289,19 @@ Found on the first phone run, 5 December:
       outside the new range stays where it was. Seen on the simulator: the section, the
       grid, and the save being sent. Not seen: the new dates sticking, because dev's API
       ignores them until this is merged, so the phone was handed the old ones back.
+- [ ] **Holding more than one ticket.** Asked for by the owner on 5 December. Press and
+      hold "Got one" on an event that needs tickets: how many you have, whether one is
+      yours, and which members the others are for; whatever is left is a spare. Kept on
+      the answer as `ticketsFor` and `spareTickets` (decision 46), and a ticket somebody
+      holds for you counts as yours wherever the app asks who is sorted. Seen on the
+      simulator, in an example calendar that lives only on the phone: the sheet opens,
+      three tickets with one for Luke reads "You have a ticket, a ticket for Luke, and a
+      spare.", a plain tap on "Got one" changes only your own ticket, "Change" opens the
+      sheet again on what was saved, and taking the count to nought clears it. Not seen:
+      any of it reaching dev or a second phone. The server half goes live only when this
+      merges, and no calendar on dev has a second member to hold a ticket for (T1). Once
+      merged, set a spare on a real calendar, close and reopen the app, and check it is
+      still there. The phone needs a new build.
 
 Wrong or lost data:
 
