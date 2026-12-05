@@ -21,18 +21,20 @@ export const APP_INVITE_URL = `${SITE}/get`;
  * on the QR would be useless to the people most likely to scan it, who already
  * have the app; an app-scheme link would be a dead end for everybody else.
  *
- * The name rides along in the query string because there is no server to ask
- * who a handle belongs to. It is a display hint, chosen by whoever made the
- * code, and nothing treats it as proof: the handle is the part that gets
- * verified once there is something to verify it against.
+ * The handle and nothing else. The link used to carry the person's name as
+ * well, in `?n=`, so the screen at the other end had something to show. A
+ * link is copied into chats, kept in browser history and written to server
+ * logs, and the code screen says the handle is all it carries, so the name
+ * is no longer sent. The screens that open a link still read `?n=`, for codes
+ * made by an older build, and show the handle where there is none.
  */
-export const friendUrl = (handle: string, displayName: string): string =>
+export const friendUrl = (handle: string): string =>
   // Normalised on the way in as well as on the way out. A stored handle can
   // never contain anything that needs escaping, so this changes nothing today;
   // it means the URL cannot become the one place a bad handle gets through,
   // which is the sort of thing that is only ever noticed by the person whose
   // code silently adds the wrong account.
-  `${SITE}/add/${normaliseHandle(handle)}?n=${encodeURIComponent(displayName.trim().slice(0, 60))}`;
+  `${SITE}/add/${normaliseHandle(handle)}`;
 
 /**
  * Sharing a link, in the shape the OS wants it.
@@ -84,14 +86,14 @@ export async function shareLink({
  * has the app and gets it for somebody who does not. Without a handle there is
  * nobody to add yet, so it is the app's own link.
  */
-export const shareMyLink = (handle: string, displayName: string): Promise<void> => {
+export const shareMyLink = (handle: string): Promise<void> => {
   const mine = handle.trim();
   return shareLink({
     text:
       mine.length > 0
         ? `Add me on Cal&der, I'm &${mine}`
         : "Cal&der is a shared calendar for making plans with people.",
-    url: mine.length > 0 ? friendUrl(mine, displayName) : APP_INVITE_URL,
+    url: mine.length > 0 ? friendUrl(mine) : APP_INVITE_URL,
     subject: "Cal&der",
   });
 };

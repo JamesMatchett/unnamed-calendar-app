@@ -73,7 +73,7 @@ export default function PeopleScreen() {
    * wanted to send a link had no way to know it was a tap further in.
    */
   const showCode = () => router.push("/connect");
-  const invite = () => void shareMyLink(profile.handle, profile.displayName);
+  const invite = () => void shareMyLink(profile.handle);
 
   return (
     <>

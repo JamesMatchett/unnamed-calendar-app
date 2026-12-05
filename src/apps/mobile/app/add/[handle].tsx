@@ -18,11 +18,13 @@ import { radius, space, type, useTheme } from "@/theme";
 /**
  * Where a scanned code lands: "Add Priya?" (§7.3).
  *
- * The handle comes from the path and the name from the query string, because
- * there is no server to ask who a handle belongs to. That makes the name
- * something the code asserts rather than something the app knows, so this
- * screen leads with the handle, which is the part that will be verified when
- * there is something to verify it against.
+ * The handle comes from the path. A code made by an older build also carries
+ * a name in the query string, and it is still shown when it is there; a code
+ * made now carries the handle alone (friendUrl in lib/share). There is no
+ * server to ask who a handle belongs to, so a name is something the code
+ * asserts rather than something the app knows, and this screen leads with the
+ * handle, which is the part that will be verified when there is something to
+ * verify it against.
  *
  * Nothing is written until the button is pressed. A link that adds somebody the
  * moment it opens is a link that adds somebody when it is tapped by accident,
