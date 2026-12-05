@@ -127,6 +127,10 @@ export async function createCalendar(
       ? input.coverImage
       : undefined;
 
+  // A person's own plans is its own kind of calendar, told by its id: nobody
+  // is invited to it, so there is nobody whose arrival could be asked for.
+  const ownPlans = isOwnPlansCalendarId(calendarId);
+
   let calendar: CalendarItem = {
     PK: calendarPk(calendarId),
     SK: SK.meta(),
@@ -135,7 +139,7 @@ export async function createCalendar(
     name: input.name,
     mode: input.mode,
     defaultTz: input.defaultTz,
-    collectAvailability: input.collectAvailability,
+    collectAvailability: ownPlans ? false : input.collectAvailability,
     travelMode: input.travelMode as CalendarItem["travelMode"],
     requireApproval: true,
     allowMemberInvites: false,
@@ -382,6 +386,15 @@ export async function editCalendar(
   for (const [field, attribute] of Object.entries(EDITABLE)) {
     const value = edit[field as keyof typeof EDITABLE];
     if (value === undefined) continue;
+    // Dropped, not refused, for a person's own plans: builds 1 to 4 show both
+    // switches on it, and the rest of an edit that carries one should stand.
+    // The phone applies the answer, so its switch goes back by itself.
+    if (
+      isOwnPlansCalendarId(calendarId) &&
+      (field === "collectAvailability" || field === "allowMemberInvites")
+    ) {
+      continue;
+    }
     if (field === "coverImage" && typeof value === "string") {
       // Dropped, as on create: a path into one phone's storage is not a cover.
       if (isDeviceOnlyCover(value)) continue;

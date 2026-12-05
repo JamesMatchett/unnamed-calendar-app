@@ -19,6 +19,7 @@ import { DayPresenceNote } from "@/components/DayPresenceNote";
 import { EventRow } from "@/components/EventRow";
 import { AvatarStack, Card, EmptyState, Muted } from "@/components/ui";
 import type { CalendarRow } from "@/db/repo";
+import { OWN_PLANS_ID } from "@/db/seed";
 import {
   getCalendar,
   listEvents,
@@ -107,8 +108,11 @@ export default function CalendarScreen() {
 
   const canAdd =
     me?.role === "owner" || calendar.allow_member_events === 1;
+  // Your own plans is its own kind of calendar: nobody is invited to it, and
+  // so nobody is asked when they arrive.
+  const ownPlans = calendarId === OWN_PLANS_ID;
   const canInvite =
-    me?.role === "owner" || calendar.allow_member_invites === 1;
+    !ownPlans && (me?.role === "owner" || calendar.allow_member_invites === 1);
 
   /**
    * What is still outstanding, worked out from the calendar rather than
@@ -198,8 +202,10 @@ export default function CalendarScreen() {
             </Text>
           ) : null}
           <Muted>
-            {range ?? "Ongoing"} · {members.length}{" "}
-            {members.length === 1 ? "person" : "people"}
+            {range ?? "Ongoing"} ·{" "}
+            {ownPlans
+              ? "Just you"
+              : `${members.length} ${members.length === 1 ? "person" : "people"}`}
           </Muted>
         </View>
 
@@ -268,6 +274,8 @@ export default function CalendarScreen() {
           </View>
         ) : null}
 
+        {/* Not on your own plans: a list of one, and nobody to add to it. */}
+        {ownPlans ? null : (
         <View style={{ paddingHorizontal: space.lg }}>
           <Card style={{ flexDirection: "row", alignItems: "center", gap: space.md }}>
             <AvatarStack names={members.map((m) => m.display_name)} />
@@ -294,6 +302,7 @@ export default function CalendarScreen() {
             ) : null}
           </Card>
         </View>
+        )}
 
         {days.length > 0 ? (
           <View style={{ gap: space.sm }}>
@@ -340,7 +349,7 @@ export default function CalendarScreen() {
                 calendarId={calendarId}
                 date={d}
                 tz={tz}
-                collectAvailability={calendar.collect_availability === 1}
+                collectAvailability={calendar.collect_availability === 1 && !ownPlans}
                 travelMode={calendar.travel_mode}
                 events={events.filter((e) => dayKey(e.start_utc, tz) === d)}
                 members={members}

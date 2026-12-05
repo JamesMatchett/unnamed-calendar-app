@@ -280,9 +280,15 @@ export function ensureOwnPlans(db: SQLite.SQLiteDatabase): void {
  * create into a repeat of one the server may already hold, which it answers
  * with the calendar as it stands, and the pull then fills it.
  *
- * Only while the create is still in the queue. Once it has been sent the
- * server knows the calendar by the minted id and there is nothing to re-key it
- * to: that is every install made before this existed, and it keeps what it has.
+ * Re-keyed only while the create is still in the queue. Once it has been sent
+ * the server knows that calendar by the minted id: that is an install made
+ * before this existed. It used to keep what it had, which left the phone and
+ * the server disagreeing about which calendar is the person's own. The server
+ * goes by the id, and so does every newer install, so an older one now moves
+ * over: the derived calendar becomes its own plans, made here if the pull has
+ * not brought it yet, and the old one stays as an ordinary calendar with its
+ * events in it, to keep or delete. The same when the old one has been deleted,
+ * which otherwise left this phone with no own plans at all.
  */
 export function adoptOwnPlansId(db: SQLite.SQLiteDatabase, userId: string): void {
   const target = ownPlansCalendarId(userId);
@@ -292,7 +298,14 @@ export function adoptOwnPlansId(db: SQLite.SQLiteDatabase, userId: string): void
     "SELECT COUNT(*) AS n FROM mutation_queue WHERE mutation_id = ?",
     [`create:${OWN_PLANS_ID}`],
   );
-  if ((unsent?.n ?? 0) === 0) return;
+  if ((unsent?.n ?? 0) === 0) {
+    db.runSync("INSERT OR REPLACE INTO meta (key, value) VALUES ('own_plans_id', ?)", [target]);
+    // Reads the id back and makes the calendar, with its create queued, when
+    // it is not here yet. The create is a repeat the server answers with the
+    // calendar as it stands.
+    ensureOwnPlans(db);
+    return;
+  }
 
   // Already here under the derived id: another account's leftovers were handed
   // to this one on the same phone. Two rows cannot share the id, so leave both.
