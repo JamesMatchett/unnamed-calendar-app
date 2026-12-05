@@ -1,5 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
-import { dayBoundsIn } from "@calder/core";
+import { dayBoundsIn, isOneOffCalendarId } from "@calder/core";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import * as ScreenOrientation from "expo-screen-orientation";
 import { useEffect, useMemo, useState } from "react";
@@ -105,6 +105,12 @@ export default function CalendarScreen() {
   }, [events, calendar, tz]);
 
   if (!calendar) return <EmptyState title="Not found" body="This calendar is no longer available." />;
+  // A one-off event's calendar is only where the event is kept (decision 50).
+  // Nothing in the app leads here, and a link that does gets no calendar
+  // screen: there would be an invite button on it, and nothing to invite with.
+  if (isOneOffCalendarId(calendarId)) {
+    return <EmptyState title="Not a calendar" body="This is a one-off event. Find it in your agenda." />;
+  }
 
   const canAdd =
     me?.role === "owner" || calendar.allow_member_events === 1;

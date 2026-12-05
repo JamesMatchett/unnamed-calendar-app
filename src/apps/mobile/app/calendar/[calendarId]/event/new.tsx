@@ -21,6 +21,8 @@ import { SlotDialog } from "@/components/SlotDialog";
 import { Card, EmptyState, Group, Muted } from "@/components/ui";
 import {
   createEvent,
+  createOneOffEvent,
+  listInvitablePeople,
   proposeSlot,
   sendEventInvite,
   startPoll,
@@ -56,6 +58,12 @@ const isoDate = (d: Date) => d.toISOString().slice(0, 10);
 
 const firstName = (name: string): string => name.trim().split(/\s+/)[0] ?? name;
 
+/** "Priya", "Priya and Sam", "Priya, Sam and Alex". */
+const listOfNames = (names: readonly string[]): string =>
+  names.length <= 1
+    ? (names[0] ?? "them")
+    : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+
 const nextDay = (iso: string): string =>
   new Date(new Date(`${iso}T12:00:00.000Z`).getTime() + 86_400_000)
     .toISOString()
@@ -84,14 +92,27 @@ export default function NewEventScreen() {
    * has already worked out a time that suits two people: dropping them here and
    * making the person type it again would throw away the only hard part.
    */
-  const { calendarId, on, at, with: withName, invite } = useLocalSearchParams<{
+  const { calendarId, on, at, with: withName, invite, guests } = useLocalSearchParams<{
     calendarId: string;
     on?: string;
     at?: string;
     with?: string;
     /** Somebody to ask to this, once it exists. Their user id. */
     invite?: string;
+    /**
+     * People picked on the "Invite friends" side of the add sheet, as their
+     * ids with commas between. With this the form makes a one-off event that
+     * belongs to no calendar (decision 50). The calendar in the path is then
+     * only where the time zone comes from, and nothing is added to it.
+     */
+    guests?: string;
   }>();
+  const guestIds = useMemo(
+    () => (guests ?? "").split(",").filter((id) => id !== ""),
+    [guests],
+  );
+  const oneOff = guestIds.length > 0;
+  const invitable = useQuery("invitable", () => listInvitablePeople());
 
   const calendar = useQuery(`calendar:${calendarId}`, () => getCalendar(calendarId));
   const me = useQuery(`me:${calendarId}`, () => myMembership(calendarId));
@@ -243,8 +264,9 @@ export default function NewEventScreen() {
     [date, time, tz],
   );
 
-  const similar = useQuery(`similar:${calendarId}:${title}:${date}`, () =>
-    title.trim().length > 3 ? findSimilarEvents(calendarId, title, startUtc) : [],
+  // A one-off event goes in no calendar, so there is none to find a twin in.
+  const similar = useQuery(`similar:${oneOff}:${calendarId}:${title}:${date}`, () =>
+    !oneOff && title.trim().length > 3 ? findSimilarEvents(calendarId, title, startUtc) : [],
   );
 
   if (!calendar || !me) {
@@ -319,6 +341,9 @@ export default function NewEventScreen() {
       : []),
   ];
 
+  const guestNames = invitable.filter((p) => guestIds.includes(p.user_id));
+  const guestList = listOfNames(guestNames.map((g) => firstName(g.display_name)));
+
   const submit = () => {
     const effectiveTime = precision === "datetime" ? (time ?? "19:00") : "12:00";
     // An end before the start means they meant the small hours: a gig ending at
@@ -328,7 +353,7 @@ export default function NewEventScreen() {
         ? `${endTime < effectiveTime ? nextDay(date) : date}T${endTime}:00`
         : null;
 
-    const eventId = createEvent(calendarId, {
+    const input = {
       title,
       startUtc: zonedWallToUtc(`${date}T${effectiveTime}:00`, tz),
       endUtc: endWall ? zonedWallToUtc(endWall, tz) : null,
@@ -339,11 +364,16 @@ export default function NewEventScreen() {
       ticketsRequired,
       ticketUrl: ticketsRequired ? ticketUrl : null,
       imageKey,
-    });
+    };
+    // Only people still on this phone are asked: somebody removed while the
+    // form was open is not written down as invited to it.
+    const eventId = oneOff
+      ? createOneOffEvent(input, guestNames.map((g) => g.user_id)).eventId
+      : createEvent(calendarId, input);
 
     // Asked from a person's page: the event is theirs to accept, and it lands
     // in their own calendar when they do.
-    if (invite) sendEventInvite(eventId, invite);
+    if (invite && !oneOff) sendEventInvite(eventId, invite);
 
     if (precision === "tbc") {
       startPoll(eventId, openSuggestions ? "open" : "proposed");
@@ -367,14 +397,29 @@ export default function NewEventScreen() {
     <>
       <Stack.Screen
         options={{
-          title: invite && withName ? `Invite ${withName}` : "Add an event",
+          title: oneOff
+            ? "Invite friends"
+            : invite && withName
+              ? `Invite ${withName}`
+              : "Add an event",
         }}
       />
       <ScrollView
         contentContainerStyle={{ padding: space.lg, gap: space.lg }}
         keyboardShouldPersistTaps="handled"
       >
-        {invite ? (
+        {oneOff ? (
+          <Card style={{ flexDirection: "row", alignItems: "center", gap: space.md }}>
+            <Ionicons name="paper-plane-outline" size={18} color={t.color.accent} />
+            <Text style={{ ...type.caption, flex: 1, color: t.color.text }}>
+              A one-off event for you and {guestList}. It goes in none of your
+              calendars. Each of them finds the invite under People, and it
+              goes in their agenda when they say yes.
+            </Text>
+          </Card>
+        ) : null}
+
+        {invite && !oneOff ? (
           <Card style={{ flexDirection: "row", alignItems: "center", gap: space.md }}>
             <Ionicons name="paper-plane-outline" size={18} color={t.color.accent} />
             <Text style={{ ...type.caption, flex: 1, color: t.color.text }}>
@@ -706,9 +751,17 @@ export default function NewEventScreen() {
           </Text>
         )}
         <PrimaryButton
-          label={invite ? `Send to ${withName ?? "them"}` : "Add to calendar"}
+          label={
+            oneOff
+              ? guestNames.length === 1
+                ? `Invite ${guestList}`
+                : `Invite ${guestNames.length} people`
+              : invite
+                ? `Send to ${withName ?? "them"}`
+                : "Add to calendar"
+          }
           onPress={submit}
-          disabled={!valid}
+          disabled={!valid || (oneOff && guestNames.length === 0)}
         />
       </ScrollView>
     </>

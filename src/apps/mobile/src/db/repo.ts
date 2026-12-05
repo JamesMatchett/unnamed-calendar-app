@@ -1296,7 +1296,7 @@ export interface InvitablePerson {
  * ULIDs and spell a name, with letters a ULID never uses. So this cannot be
  * true of anybody real.
  */
-const isExamplePerson = (userId: string): boolean => userId.startsWith("01JC0USER");
+export const isExamplePerson = (userId: string): boolean => userId.startsWith("01JC0USER");
 
 /**
  * Everybody you have added, whether or not they have answered.

@@ -1,7 +1,7 @@
 import { Ionicons } from "@expo/vector-icons";
 import { Stack, useRouter } from "expo-router";
 import { useEffect, useState } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { Alert, Pressable, ScrollView, Text, View } from "react-native";
 
 import { PersonRowItem } from "@/components/PersonRowItem";
 import { SearchBar } from "@/components/SearchBar";
@@ -21,8 +21,10 @@ import {
   removeFriend,
   searchPeople,
   sendFriendRequest,
+  serverInviteCalendar,
 } from "@/db/repo";
 import { formatDateRange, formatEventTime } from "@/lib/format";
+import { answerWaitingInvite } from "@/lib/invites";
 import { shareMyLink } from "@/lib/share";
 import { useQuery } from "@/lib/useQuery";
 import { radius, space, type, useTheme } from "@/theme";
@@ -72,6 +74,30 @@ export default function PeopleScreen() {
    * phone that read as two buttons doing the same thing, and the person who
    * wanted to send a link had no way to know it was a tap further in.
    */
+  /**
+   * Yes or no to one event somebody asked me to.
+   *
+   * An invite to a one-off event is the server's to settle (decision 50), so
+   * it is asked while the card waits and the card goes when it has answered.
+   * The older kind lives only on this phone and is answered here.
+   */
+  const answerEvent = (inviteId: string, accept: boolean) => {
+    const calendarId = serverInviteCalendar(inviteId);
+    if (calendarId === null) {
+      answerEventInvite(inviteId, accept);
+      return;
+    }
+    void answerWaitingInvite(calendarId, accept).then((outcome) => {
+      if (outcome.kind === "unreachable") {
+        Alert.alert("Can't reach Cal&der", "Check your connection and try again.");
+      } else if (outcome.kind === "signed-out") {
+        Alert.alert("Sign in first", "Sign in from Settings to answer this invite.");
+      } else if (outcome.kind === "gone") {
+        Alert.alert("This invite is no longer there", "The event may have been cancelled.");
+      }
+    });
+  };
+
   const showCode = () => router.push("/connect");
   const invite = () => void shareMyLink(profile.handle);
 
@@ -121,7 +147,7 @@ export default function PeopleScreen() {
               </View>
               <View style={{ flexDirection: "row", gap: space.sm }}>
                 <Pressable
-                  onPress={() => answerEventInvite(inv.invite_id, true)}
+                  onPress={() => answerEvent(inv.invite_id, true)}
                   accessibilityRole="button"
                   style={{
                     flex: 1,
@@ -136,7 +162,7 @@ export default function PeopleScreen() {
                   </Text>
                 </Pressable>
                 <Pressable
-                  onPress={() => answerEventInvite(inv.invite_id, false)}
+                  onPress={() => answerEvent(inv.invite_id, false)}
                   accessibilityRole="button"
                   style={{
                     paddingHorizontal: space.xl,
@@ -151,7 +177,11 @@ export default function PeopleScreen() {
                   </Text>
                 </Pressable>
               </View>
-              <Muted>Saying yes puts it in your own plans.</Muted>
+              <Muted>
+                {serverInviteCalendar(inv.invite_id) === null
+                  ? "Saying yes puts it in your own plans."
+                  : "Saying yes puts it in your agenda."}
+              </Muted>
             </Card>
           ))}
 
