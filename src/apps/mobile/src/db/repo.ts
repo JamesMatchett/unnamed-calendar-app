@@ -905,7 +905,7 @@ export function updateCalendar(
  * Same two shapes as queueEventWrite: a create still in the queue has its body
  * rewritten from the row, otherwise a PATCH goes behind it carrying the
  * version the server last confirmed. Only the settings the server knows are
- * sent; travel mode and privacy are this phone's until the item grows them.
+ * sent; travel mode is this phone's until the item grows it.
  */
 function queueCalendarWrite(
   db: ReturnType<typeof getDb>,
@@ -917,6 +917,7 @@ function queueCalendarWrite(
     allowMemberInvites: boolean;
     allowMemberEvents: boolean;
     coverImage: string | null;
+    isPrivate: boolean;
   }>,
 ): void {
   const row = db.getFirstSync<{
@@ -970,6 +971,9 @@ function queueCalendarWrite(
     "allowMemberInvites",
     "allowMemberEvents",
     "coverImage",
+    // The server keeps the flag now, so a change that stayed on the phone
+    // would be undone by the next thing the server said about the calendar.
+    "isPrivate",
   ] as const) {
     if (patch[key] !== undefined) edit[key] = patch[key];
   }
@@ -2911,6 +2915,11 @@ export function deleteCalendar(calendarId: string): void {
  */
 export function adoptServerIdentity(userId: string): void {
   const db = getDb();
+  // Before the first sync of this sign-in, so the create that goes out names
+  // the calendar this account already has rather than a second one. And
+  // before the user re-key below: a derived own-plans id contains a user id,
+  // and re-keying the user first would rewrite it in the queue alone.
+  adoptOwnPlansId(db, userId);
   const previous = CURRENT_USER_ID;
   if (previous !== userId) {
     // A name or handle still waiting to be sent was the previous account's
@@ -2920,9 +2929,6 @@ export function adoptServerIdentity(userId: string): void {
     setCurrentUserId(userId);
   }
   db.runSync("INSERT OR REPLACE INTO meta (key, value) VALUES ('user_id', ?)", [userId]);
-  // Before the first sync of this sign-in, so the create that goes out names
-  // the calendar this account already has rather than a second one.
-  adoptOwnPlansId(db, userId);
   notifyChanged();
 }
 

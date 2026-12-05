@@ -20,6 +20,7 @@ import { TABLE, freshTable } from "./table.mjs";
 const {
   accessTo,
   createCalendar,
+  deleteCalendar,
   editCalendar,
   listCalendars,
   changesSince,
@@ -119,6 +120,17 @@ test("an own-plans calendar can only be made by the account it is derived from",
   assert.equal(reinstall.created, false);
   assert.equal(reinstall.calendar.name, "Lisbon", "it is handed the calendar as it stands");
   assert.deepEqual(await listCalendars(TABLE, JAMES, db), [mine]);
+
+  // Deleted, it would be handed back deleted to the next install that asked.
+  const gone = await deleteCalendar(TABLE, mine, JAMES, NOW, db);
+  assert.equal(gone.ok, false);
+  assert.equal((await accessTo(TABLE, mine, JAMES, db)).ok, true);
+});
+
+test("making a calendar public again reaches the server", async () => {
+  await createCalendar(TABLE, TRIP, JAMES, "James", NEW, NOW, db);
+  const edited = await editCalendar(TABLE, TRIP, JAMES, { isPrivate: false, version: 1 }, NOW, db);
+  assert.equal(edited.calendar.isPrivate, false);
 });
 
 test("a cover that is a path on one phone is not stored", async () => {

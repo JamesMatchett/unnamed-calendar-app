@@ -28,8 +28,10 @@ export function applyCalendar(db: SQLite.SQLiteDatabase, item: CalendarItem): vo
   // A path into some phone's storage is not a cover this phone can show. The
   // server no longer keeps them, but the ones it was sent before it learned
   // not to are still there, and one of those must not replace a cover here.
+  // typeof, not a comparison with undefined: removing a cover stores null, and
+  // the type saying "string or absent" does not stop the table holding it.
   const cover =
-    item.coverImageUrl !== undefined && !isDeviceOnlyCover(item.coverImageUrl)
+    typeof item.coverImageUrl === "string" && !isDeviceOnlyCover(item.coverImageUrl)
       ? item.coverImageUrl
       : null;
 

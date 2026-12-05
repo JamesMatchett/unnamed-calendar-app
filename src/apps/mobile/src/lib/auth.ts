@@ -256,7 +256,7 @@ export async function signIn(provider: Provider): Promise<Account | null> {
  * token endpoint over TLS a moment ago, and the API verifies it on every
  * request. This only saves a round trip when /v1/me is unreachable.
  */
-function uidFromToken(idToken: string): string | null {
+export function uidFromToken(idToken: string): string | null {
   try {
     const payload = idToken.split(".")[1];
     if (payload === undefined) return null;

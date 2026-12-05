@@ -280,6 +280,7 @@ export interface CalendarEdit {
   readonly allowMemberInvites?: boolean;
   readonly requireApproval?: boolean;
   readonly coverImage?: string | null;
+  readonly isPrivate?: boolean;
   /** The version the client believes it is editing. Required (§5.4). */
   readonly version: number;
 }
@@ -291,6 +292,7 @@ const EDITABLE = {
   allowMemberInvites: "allowMemberInvites",
   requireApproval: "requireApproval",
   coverImage: "coverImageUrl",
+  isPrivate: "isPrivate",
 } as const;
 
 /**
@@ -370,7 +372,7 @@ export async function editCalendar(
 
 export type DeleteCalendarResult =
   | { readonly ok: true; readonly calendar: CalendarItem }
-  | { readonly ok: false; readonly status: 403 | 404; readonly detail: string };
+  | { readonly ok: false; readonly status: 403 | 404 | 409; readonly detail: string };
 
 /**
  * Delete a calendar, for everyone in it.
@@ -393,6 +395,12 @@ export async function deleteCalendar(
   now: Instant,
   db: DynamoDBDocumentClient = client(),
 ): Promise<DeleteCalendarResult> {
+  // The one calendar an account always has. Every install asks for it by the
+  // same id, so a deleted one would be handed back, deleted, to the next
+  // install that asked, and that install would have nowhere to put anything.
+  if (isOwnPlansCalendarId(calendarId)) {
+    return { ok: false, status: 409, detail: "your own plans cannot be deleted" };
+  }
   const access = await accessTo(table, calendarId, actor, db);
   if (!access.ok) {
     // accessTo cannot tell "deleted" from "not yours" to a caller, but it can

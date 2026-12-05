@@ -233,7 +233,10 @@ Found on the first phone run, 5 December:
       phone. The calendar's id is derived from the account (`ownPlansCalendarId` in core)
       and the phone re-keys to it at sign-in while its create is unsent (`adoptOwnPlansId`
       in `src/apps/mobile/src/db/seed.ts`), so a reinstall or a second phone repeats a
-      create the server already holds. The server now keeps the private flag. An install
+      create the server already holds. The same adoption runs at the top of every sync,
+      because iOS keeps the sign-in when an app is deleted and a sync can come before
+      anybody signs in. The server now keeps the private flag, takes a change to it,
+      and refuses to delete an own-plans calendar. An install
       whose create went out under a minted id keeps that id, so the owner's account will
       get one more on its next fresh install, and dev still holds the three un-flagged
       ones from before: delete those by hand.
