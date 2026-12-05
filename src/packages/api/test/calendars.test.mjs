@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
 
-import { SK, calendarPk, userPk } from "@calder/core";
+import { SK, calendarPk, ownPlansCalendarId, userPk } from "@calder/core";
 import { TABLE, freshTable } from "./table.mjs";
 
 /**
@@ -28,6 +28,7 @@ const {
 } = await import("../dist/index.mjs");
 
 const JAMES = "01USERJAMES00000000000000";
+const SARAH = "01USERSARAH00000000000000";
 const LUKE = "01USERLUKE000000000000000";
 const TRIP = "01CALTRIP0000000000000000";
 const NOW = "2026-09-05T12:00:00.000Z";
@@ -84,6 +85,56 @@ test("creating it again is success, not a duplicate", async () => {
   // The retry must not overwrite. A queued create arriving after the calendar
   // was renamed would otherwise undo the rename.
   assert.equal(access.calendar.name, "Lisbon");
+});
+
+test("somebody else repeating a create is refused, not made an owner", async () => {
+  // The second half of a create writes an owner's membership. Without this a
+  // calendar's id would be all anybody needed to take it over.
+  await createCalendar(TABLE, TRIP, JAMES, "James", NEW, NOW, db);
+  const theirs = await createCalendar(TABLE, TRIP, SARAH, "Sarah", NEW, NOW, db);
+
+  assert.equal(theirs.ok, false);
+  assert.equal(theirs.status, 409);
+  const access = await accessTo(TABLE, TRIP, SARAH, db);
+  assert.equal(access.ok, false, "no membership was written for them");
+});
+
+test("an own-plans calendar can only be made by the account it is derived from", async () => {
+  const mine = ownPlansCalendarId(JAMES);
+
+  // Before James has ever asked for it, so there is nothing to collide with:
+  // the id alone is enough to refuse.
+  const squat = await createCalendar(TABLE, mine, SARAH, "Sarah", NEW, NOW, db);
+  assert.equal(squat.ok, false);
+
+  const first = await createCalendar(TABLE, mine, JAMES, "James", NEW, NOW, db);
+  assert.equal(first.ok, true);
+  assert.equal(first.created, true);
+  assert.equal(first.calendar.isPrivate, true, "the private flag is kept");
+
+  // A reinstall: the same account, the same id, a create it believes is new.
+  const reinstall = await createCalendar(
+    TABLE, mine, JAMES, "James", { ...NEW, name: "My own plans" }, NOW, db,
+  );
+  assert.equal(reinstall.created, false);
+  assert.equal(reinstall.calendar.name, "Lisbon", "it is handed the calendar as it stands");
+  assert.deepEqual(await listCalendars(TABLE, JAMES, db), [mine]);
+});
+
+test("a cover that is a path on one phone is not stored", async () => {
+  const path = "file:///var/mobile/Containers/Data/Application/X/Library/Caches/ImagePicker/a.jpg";
+  const made = await createCalendar(TABLE, TRIP, JAMES, "James", { ...NEW, coverImage: path }, NOW, db);
+  assert.equal(made.calendar.coverImageUrl, undefined);
+
+  // The same path arriving as an edit changes nothing but the version.
+  const edited = await editCalendar(TABLE, TRIP, JAMES, { coverImage: path, version: 1 }, NOW, db);
+  assert.equal(edited.ok, true);
+  assert.equal(edited.calendar.coverImageUrl, undefined);
+
+  const real = await editCalendar(
+    TABLE, TRIP, JAMES, { coverImage: "https://example.com/a.jpg", version: 2 }, NOW, db,
+  );
+  assert.equal(real.calendar.coverImageUrl, "https://example.com/a.jpg");
 });
 
 test("a retry finishes a create that stopped halfway", async () => {

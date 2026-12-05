@@ -110,3 +110,25 @@ export const asCognitoSub = (s: string): CognitoSub => s as CognitoSub;
 export const asCalendarId = (s: string): CalendarId => s as CalendarId;
 export const asEventId = (s: string): EventId => s as EventId;
 export const asArtistId = (s: string): ArtistId => s as ArtistId;
+
+/**
+ * The id of a person's own private calendar, which is not minted but derived.
+ *
+ * It used to be a fresh ULID per install. That made every reinstall, and every
+ * second phone, a second "My own plans": the new install created its own before
+ * it had heard of the first, and then pulled the first as well. Deriving the id
+ * from the account means every install of one account asks for the same
+ * calendar, and the create, which is idempotent by id, finds it already there.
+ *
+ * The prefix is what makes it safe to derive from something other members can
+ * see. No ULID can start with it (Crockford base32 has no O), so it cannot
+ * collide with a minted id, and the API can tell from the id alone whose
+ * calendar this is and refuse anybody else who asks for it.
+ */
+const OWN_PLANS_PREFIX = "OWN";
+
+export const ownPlansCalendarId = (userId: string): CalendarId =>
+  `${OWN_PLANS_PREFIX}${userId}` as CalendarId;
+
+export const isOwnPlansCalendarId = (calendarId: string): boolean =>
+  calendarId.startsWith(OWN_PLANS_PREFIX);

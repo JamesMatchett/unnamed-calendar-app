@@ -27,6 +27,7 @@ import {
   normaliseHandle,
   classifyPresence,
   isActionable,
+  isDeviceOnlyCover,
   newCalendarId,
   newEventId,
   resolveRsvp,
@@ -41,6 +42,7 @@ import type { Appearance } from "@/theme";
 import { getDb, notifyChanged } from "./client";
 import {
   CURRENT_USER_ID,
+  adoptOwnPlansId,
   ensureOwnPlans,
   fixturesWanted,
   loadFixtures,
@@ -716,7 +718,7 @@ export function createCalendar(input: NewCalendar): string {
         `create:${calendarId}`,
         calendarId,
         `/v1/calendars/${calendarId}`,
-        JSON.stringify(input),
+        JSON.stringify({ ...input, coverImage: sendableCover(input.coverImage) }),
         now,
       ],
     );
@@ -724,6 +726,19 @@ export function createCalendar(input: NewCalendar): string {
 
   notifyChanged();
   return calendarId;
+}
+
+/**
+ * The cover as the server should hear it.
+ *
+ * A picture picked from the library is a path into this phone's storage until
+ * uploads exist (§3.4). It stays in the local row, where it works, and is left
+ * out of what is sent: nobody else could open it, and neither could this phone
+ * after a reinstall. Undefined, not null, so the key is absent rather than
+ * read as "remove the cover".
+ */
+function sendableCover(value: string | null | undefined): string | null | undefined {
+  return typeof value === "string" && isDeviceOnlyCover(value) ? undefined : value;
 }
 
 // --- presence (§4.3) -------------------------------------------------------
@@ -940,7 +955,7 @@ function queueCalendarWrite(
         allowMemberEvents: row.allow_member_events === 1,
         travelMode: row.travel_mode,
         isPrivate: row.is_private === 1,
-        coverImage: row.cover_image,
+        coverImage: sendableCover(row.cover_image),
       }),
       `create:${calendarId}`,
     ]);
@@ -958,6 +973,8 @@ function queueCalendarWrite(
   ] as const) {
     if (patch[key] !== undefined) edit[key] = patch[key];
   }
+  // A cover that only exists on this phone is not an edit the server can hold.
+  if (sendableCover(patch.coverImage) === undefined) delete edit["coverImage"];
   if (Object.keys(edit).length === 0) return;
 
   db.runSync(
@@ -2903,6 +2920,9 @@ export function adoptServerIdentity(userId: string): void {
     setCurrentUserId(userId);
   }
   db.runSync("INSERT OR REPLACE INTO meta (key, value) VALUES ('user_id', ?)", [userId]);
+  // Before the first sync of this sign-in, so the create that goes out names
+  // the calendar this account already has rather than a second one.
+  adoptOwnPlansId(db, userId);
   notifyChanged();
 }
 

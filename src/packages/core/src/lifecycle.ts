@@ -123,3 +123,79 @@ export function isPastCalendar(
   if (calendar.lastEventEnd === null || calendar.lastEventEnd >= now) return false;
   return true;
 }
+
+/** What the Calendars list needs to know about a calendar to place it. */
+export interface TimelineCalendar {
+  readonly name: string;
+  readonly mode: "bounded" | "continuous";
+  readonly startDate: string | null;
+  readonly endDate: string | null;
+  readonly eventCount: number;
+  readonly lastEventEnd: string | null;
+}
+
+export interface CalendarTimeline<T> {
+  /** Over, oldest first: what is above the screen when the list opens. */
+  readonly earlier: readonly T[];
+  /** Under way, and everything with no dates, which is under way by definition. */
+  readonly current: readonly T[];
+  /** Not started, soonest first. */
+  readonly upcoming: readonly T[];
+  /** The calendar the list opens on, or null when there are none. */
+  readonly anchor: T | null;
+}
+
+/**
+ * The Calendars list as one run through time.
+ *
+ * Older is up and later is down, the way a diary reads, and the list opens on
+ * whatever is happening now rather than at the top. That needs every calendar
+ * to have a place in time, and a calendar with no dates has one: it is always
+ * under way, so it sits at today, after the trips that have already begun and
+ * before the ones that have not.
+ *
+ * "Earlier" is isPastCalendar and nothing looser. A trip whose dates have gone
+ * by but which is empty, or still has an event to come, stays with what is
+ * current, sorted by its start like the rest.
+ *
+ * The anchor is the trip under way, the latest-started if there are several.
+ * With none, it is the first calendar without dates, then the next trip to
+ * come, and only then whatever is left, so the list never opens on nothing.
+ */
+export function calendarTimeline<T extends TimelineCalendar>(
+  calendars: readonly T[],
+  today: string,
+  now: string,
+): CalendarTimeline<T> {
+  const start = (c: T): string | null => (c.mode === "bounded" ? c.startDate : null);
+  const byStart = (a: T, b: T): number => {
+    const left = start(a) ?? today;
+    const right = start(b) ?? today;
+    if (left !== right) return left < right ? -1 : 1;
+    // On the same day, the one with dates first: it began, the other just is.
+    const dated = Number(start(a) === null) - Number(start(b) === null);
+    return dated !== 0 ? dated : a.name.localeCompare(b.name);
+  };
+
+  const earlier: T[] = [];
+  const current: T[] = [];
+  const upcoming: T[] = [];
+  for (const c of [...calendars].sort(byStart)) {
+    if (isPastCalendar(c, today, now)) earlier.push(c);
+    else if ((start(c) ?? today) > today) upcoming.push(c);
+    else current.push(c);
+  }
+
+  const underWay = current.filter(
+    (c) => start(c) !== null && (c.endDate === null || c.endDate >= today),
+  );
+  const anchor =
+    underWay[underWay.length - 1] ??
+    current.find((c) => start(c) === null) ??
+    upcoming[0] ??
+    current[current.length - 1] ??
+    earlier[earlier.length - 1] ??
+    null;
+
+  return { earlier, current, upcoming, anchor };
+}

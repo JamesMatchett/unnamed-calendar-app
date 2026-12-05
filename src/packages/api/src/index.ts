@@ -307,6 +307,7 @@ export async function route(
         parsed.value as unknown as NewCalendar,
         new Date(now).toISOString(),
       );
+      if (!result.ok) return json(result.status, { error: "conflict", detail: result.detail });
       // 200 rather than 201 on a repeat. The client retries this forever by
       // design, so "already done" is success, and a client that has to tell
       // the two apart can read `created`.

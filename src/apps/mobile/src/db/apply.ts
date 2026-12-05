@@ -6,6 +6,7 @@ import type {
   MembershipItem,
   RsvpItem,
 } from "@calder/core";
+import { isDeviceOnlyCover } from "@calder/core";
 import type * as SQLite from "expo-sqlite";
 
 /**
@@ -24,12 +25,24 @@ import type * as SQLite from "expo-sqlite";
 const flag = (b: boolean | undefined): number => (b ? 1 : 0);
 
 export function applyCalendar(db: SQLite.SQLiteDatabase, item: CalendarItem): void {
+  // A path into some phone's storage is not a cover this phone can show. The
+  // server no longer keeps them, but the ones it was sent before it learned
+  // not to are still there, and one of those must not replace a cover here.
+  const cover =
+    item.coverImageUrl !== undefined && !isDeviceOnlyCover(item.coverImageUrl)
+      ? item.coverImageUrl
+      : null;
+
   db.runSync(
     `INSERT INTO calendars (calendar_id, name, description, mode, start_date, end_date,
        default_tz, collect_availability, travel_mode, cover_image, require_approval,
-       allow_member_invites, allow_member_events, status, created_by, created_at, version)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+       allow_member_invites, allow_member_events, status, created_by, created_at, version,
+       is_private)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
      ON CONFLICT (calendar_id) DO UPDATE SET
+       -- Only when the server says. A calendar made before it kept the flag
+       -- arrives without one, and this phone's own answer stands.
+       ${item.isPrivate === undefined ? "" : "is_private = excluded.is_private,"}
        name = excluded.name,
        description = excluded.description,
        mode = excluded.mode,
@@ -58,7 +71,7 @@ export function applyCalendar(db: SQLite.SQLiteDatabase, item: CalendarItem): vo
       item.defaultTz,
       flag(item.collectAvailability),
       item.travelMode ?? "plane",
-      item.coverImageUrl ?? null,
+      cover,
       flag(item.requireApproval),
       flag(item.allowMemberInvites),
       flag(item.allowMemberEvents),
@@ -66,6 +79,7 @@ export function applyCalendar(db: SQLite.SQLiteDatabase, item: CalendarItem): vo
       item.createdBy,
       item.createdAt,
       item.version ?? 1,
+      flag(item.isPrivate),
     ],
   );
 }
