@@ -2,7 +2,15 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
 
 import { PutCommand } from "@aws-sdk/lib-dynamodb";
-import { PICTURE_MAX_BYTES, SK, calendarPk, parsePictureRef, pictureKey, userPk } from "@calder/core";
+import {
+  PICTURE_MAX_BYTES,
+  SK,
+  calendarPk,
+  incomingPictureKey,
+  parsePictureRef,
+  pictureKey,
+  userPk,
+} from "@calder/core";
 import { TABLE, freshTable } from "./table.mjs";
 
 /**
@@ -51,6 +59,11 @@ function fakeBucket() {
       async uploadForm(key, type, maxBytes) {
         forms.push({ key, type, maxBytes });
         return { url: "https://bucket.test/", fields: { key, "Content-Type": type } };
+      },
+      async copy(from, to) {
+        if (!files.has(from)) return false;
+        files.set(to, files.get(from));
+        return true;
       },
       async peek(key) {
         return files.get(key) ?? null;
@@ -101,7 +114,7 @@ async function setCover(bytes, { type = "image/jpeg", size = bytes.length, versi
     TABLE, TRIP, JAMES, { contentType: type, size: bytes.length }, bucket.store, db,
   );
   assert.equal(started.ok, true);
-  bucket.put(pictureKey(parsePictureRef(started.ref)), bytes, size);
+  bucket.put(incomingPictureKey(parsePictureRef(started.ref)), bytes, size);
   const edited = await editCalendar(
     TABLE, TRIP, JAMES, { coverImage: started.ref, version }, NOW, db, bucket.store,
   );
@@ -121,8 +134,9 @@ test("an owner is handed a form for one file in the calendar's own folder", asyn
   assert.equal(ref.extension, "jpg");
   assert.equal(started.maxBytes, PICTURE_MAX_BYTES);
   // What S3 was asked to enforce, which is the half the sender cannot talk round.
+  // Not the folder pictures are served from: see the test about re-sending.
   assert.deepEqual(bucket.forms, [
-    { key: `cal/${TRIP}/${ref.pictureId}.jpg`, type: "image/jpeg", maxBytes: PICTURE_MAX_BYTES },
+    { key: `incoming/${TRIP}/${ref.pictureId}.jpg`, type: "image/jpeg", maxBytes: PICTURE_MAX_BYTES },
   ]);
 });
 
@@ -162,6 +176,68 @@ test("a picture that arrived as it said becomes the cover", async () => {
   assert.equal(edited.ok, true);
   assert.equal(edited.calendar.coverImageUrl, ref);
   assert.equal(edited.calendar.version, 2);
+  // Moved, not copied and left: the upload is gone from where it landed.
+  assert.deepEqual([...bucket.files.keys()], [pictureKey(parsePictureRef(ref))]);
+});
+
+test("sending another file through the same form does not change a checked picture", async () => {
+  // A signed form is not used up by being used. Until it lapses it will take
+  // another file for the same key, so the key it writes to must not be the
+  // one members are handed links for.
+  const { ref } = await setCover(JPEG);
+  const parsed = parsePictureRef(ref);
+  const [form] = bucket.forms;
+
+  bucket.put(form.key, HTML);
+
+  assert.deepEqual(bucket.files.get(pictureKey(parsed)).head, JPEG);
+  const link = await coverLink(TABLE, TRIP, JAMES, bucket.store, db);
+  assert.ok(link.url.includes(pictureKey(parsed)));
+  assert.ok(!link.url.includes(form.key));
+});
+
+test("an old reference cannot be set again", async () => {
+  // Its picture is still in the bucket, but its upload is not, and the upload
+  // is what an edit takes in. Otherwise whoever came to own a calendar's id
+  // later could point it back at a picture from before their time.
+  const first = await setCover(JPEG);
+  await editCalendar(TABLE, TRIP, JAMES, { coverImage: "beach", version: 2 }, NOW, db, {
+    ...bucket.store,
+    // The tidy-up fails, as it may: the old picture stays in the bucket.
+    remove: async () => {
+      throw new Error("storage is having a moment");
+    },
+  });
+  assert.equal(bucket.files.size, 1);
+
+  const again = await editCalendar(
+    TABLE, TRIP, JAMES, { coverImage: first.ref, version: 3 }, NOW, db, bucket.store,
+  );
+  assert.equal(again.status, 400);
+});
+
+test("setting the cover a calendar already has is not an upload", async () => {
+  const { ref } = await setCover(JPEG);
+  const same = await editCalendar(
+    TABLE, TRIP, JAMES, { coverImage: ref, name: "Berlin again", version: 2 }, NOW, db, bucket.store,
+  );
+  assert.equal(same.ok, true);
+  assert.equal(same.calendar.coverImageUrl, ref);
+  assert.equal(bucket.files.size, 1);
+});
+
+test("a picture taken in for an edit that loses the race is not left behind", async () => {
+  const started = await startCoverUpload(
+    TABLE, TRIP, JAMES, { contentType: "image/jpeg", size: JPEG.length }, bucket.store, db,
+  );
+  bucket.put(incomingPictureKey(parsePictureRef(started.ref)), JPEG);
+  await editCalendar(TABLE, TRIP, JAMES, { name: "Moved on", version: 1 }, NOW, db, bucket.store);
+
+  const stale = await editCalendar(
+    TABLE, TRIP, JAMES, { coverImage: started.ref, version: 1 }, NOW, db, bucket.store,
+  );
+  assert.equal(stale.status, 409);
+  assert.equal(bucket.files.size, 0);
 });
 
 test("a reference nothing was uploaded for is refused", async () => {
@@ -200,7 +276,7 @@ test("a calendar cannot be pointed at another calendar's picture", async () => {
   const theirs = await startCoverUpload(
     TABLE, OTHER, SARAH, { contentType: "image/jpeg", size: JPEG.length }, bucket.store, db,
   );
-  bucket.put(pictureKey(parsePictureRef(theirs.ref)), JPEG);
+  bucket.put(incomingPictureKey(parsePictureRef(theirs.ref)), JPEG);
 
   // James owns TRIP and has somehow learned the reference of Sarah's picture.
   const edited = await editCalendar(

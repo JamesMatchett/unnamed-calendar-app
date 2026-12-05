@@ -138,14 +138,16 @@ async function run(): Promise<SyncResult> {
 
   let pushed = await push(db, token);
   if (pushed.refused !== null) await handleRefused(db, token, pushed.refused);
+  const pulled = pushed.stopped === "unauthenticated" ? { applied: 0, failed: null } : await pull(db, token);
 
-  // Covers picked on this phone go up between the push and the pull. After the
-  // push, because a calendar has to exist on the server before anything can
-  // be uploaded to it, and a new one's create has only just gone. Each upload
-  // queues the edit that sets it as the cover, so the queue is drained once
-  // more to send those. Not at all if the first drain stopped: the server is
-  // unreachable or the session is stale, and an upload would only fail too.
-  if (pushed.stopped === null && (await uploadCovers(db, token)) > 0) {
+  // Covers picked on this phone go up last, and then the queue is drained once
+  // more to send the edits that set them. After the push, because a calendar
+  // has to exist on the server before anything can be uploaded to it. After
+  // the pull, because the edit carries the version this phone believes the
+  // calendar is at, and an edit made from a version the pull was about to
+  // replace is refused: the picture would go up and never be set. Not at all
+  // if either half stopped, since an upload would only fail the same way.
+  if (pushed.stopped === null && pulled.failed === null && (await uploadCovers(db, token)) > 0) {
     const again = await push(db, token);
     pushed = {
       count: pushed.count + again.count,
@@ -154,8 +156,6 @@ async function run(): Promise<SyncResult> {
       refused: null,
     };
   }
-
-  const pulled = pushed.stopped === "unauthenticated" ? { applied: 0, failed: null } : await pull(db, token);
 
   const failed = pushed.failed ?? pulled.failed;
   const at = new Date().toISOString();
@@ -206,11 +206,17 @@ async function uploadCovers(db: ReturnType<typeof getDb>, token: string): Promis
 
   // Only if the row still holds the path this was started with: the person
   // may have picked another picture, or removed it, while this one was going.
-  const forget = (row: { calendar_id: string; cover_image: string }): void => {
-    db.runSync("UPDATE calendars SET cover_image = NULL WHERE calendar_id = ? AND cover_image = ?", [
-      row.calendar_id,
-      row.cover_image,
-    ]);
+  // Then the calendar is asked for again, because clearing the path leaves
+  // this phone showing no cover while everybody else still sees the one the
+  // server holds, and the feed will not mention a cover that has not changed.
+  const forget = async (row: { calendar_id: string; cover_image: string }): Promise<void> => {
+    const cleared = db.runSync(
+      "UPDATE calendars SET cover_image = NULL WHERE calendar_id = ? AND cover_image = ?",
+      [row.calendar_id, row.cover_image],
+    );
+    if (cleared.changes === 0) return;
+    const whole = await call<Snapshot>({ method: "GET", path: `/v1/calendars/${row.calendar_id}`, token });
+    if (whole.ok) applyCalendar(db, whole.value.calendar);
   };
 
   let sent = 0;
@@ -219,7 +225,7 @@ async function uploadCovers(db: ReturnType<typeof getDb>, token: string): Promis
     if (file === null) {
       // The picture is gone from this phone, so there is nothing to send and
       // nothing to show. Cleared, so the server's cover is taken again.
-      forget(row);
+      await forget(row);
       continue;
     }
 
@@ -229,7 +235,7 @@ async function uploadCovers(db: ReturnType<typeof getDb>, token: string): Promis
       // Not an owner, or not a picture the server will take. Asking again
       // would be the same answer on every sync for ever.
       if (__DEV__) console.warn(`[sync] cover refused for ${row.calendar_id}: ${outcome.detail}`);
-      forget(row);
+      await forget(row);
       continue;
     }
 

@@ -108,30 +108,43 @@ resource "aws_iam_role_policy" "table_access" {
 # signature is only as good as the signer's own permission, so these are the
 # permissions those forms and links lend out.
 data "aws_iam_policy_document" "media_access" {
+  # Where an upload lands. PutObject is what the signed form lends to the
+  # sender, and this prefix is the only one a form is ever signed for.
   statement {
     effect = "Allow"
     actions = [
       "s3:PutObject",
-      # Also how the first bytes of an upload are read back and checked.
+      # Read once, as the source of the copy that takes a picture in.
       "s3:GetObject",
       "s3:DeleteObject",
     ]
-    # One prefix, the only one the code builds keys under.
+    resources = ["${var.media_bucket_arn}/incoming/*"]
+  }
+
+  # Where a picture is kept once taken in, and the only prefix a download link
+  # is signed for. PutObject here is the function's own copy; no form is ever
+  # signed for this prefix, which is what stops a sender replacing a picture
+  # after it has been checked.
+  statement {
+    effect = "Allow"
+    actions = [
+      "s3:PutObject",
+      "s3:GetObject",
+      "s3:DeleteObject",
+    ]
     resources = ["${var.media_bucket_arn}/cal/*"]
   }
 
   # Without this a read of a key that is not there answers 403, not 404, and
-  # "nothing was uploaded" becomes indistinguishable from "this role is broken".
+  # "nothing was uploaded" becomes indistinguishable from "this role is
+  # broken": the first is an ordinary refusal and the second a server error.
+  # No prefix condition. A read or a copy carries no prefix for a condition to
+  # match, so one would switch the permission off for exactly the requests it
+  # is here for.
   statement {
     effect    = "Allow"
     actions   = ["s3:ListBucket"]
     resources = [var.media_bucket_arn]
-
-    condition {
-      test     = "StringLike"
-      variable = "s3:prefix"
-      values   = ["cal/*"]
-    }
   }
 }
 

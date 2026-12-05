@@ -17,6 +17,17 @@
  *   setting    before a calendar may point at a picture, its first bytes are
  *              read back and must be the picture they claim to be. A type is
  *              something the sender types; these are what a decoder is given.
+ *              It is the header that is read, not the whole file decoded: a
+ *              file that starts as a JPEG and continues as rubbish passes,
+ *              and is served as a JPEG that will not draw.
+ *
+ * AN UPLOAD LANDS IN ONE FOLDER AND IS SERVED FROM ANOTHER. A signed form is
+ * not used up by being used: until it lapses it will take another file for the
+ * same key. So a form only ever writes under incoming/, and setting a cover
+ * copies the file out to cal/ and checks the copy. Nothing a sender holds can
+ * write to cal/, which is the only place a link is ever signed for. The same
+ * split is why an old reference cannot be set again: there is nothing under
+ * incoming/ for it, and storage empties that folder after a day.
  *
  * WHO MAY READ. The bucket is private and there is no public address for
  * anything in it. The one way to a picture is the download route, which signs
@@ -31,6 +42,7 @@ import {
   PICTURE_TYPES,
   isOwner,
   isPictureType,
+  incomingPictureKey,
   parsePictureRef,
   pictureKey,
   pictureRef,
@@ -39,7 +51,12 @@ import {
   ulid,
 } from "@calder/core";
 import type { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
-import { DeleteObjectCommand, GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import {
+  CopyObjectCommand,
+  DeleteObjectCommand,
+  GetObjectCommand,
+  S3Client,
+} from "@aws-sdk/client-s3";
 import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
@@ -63,6 +80,8 @@ export interface PictureStore {
     type: PictureType,
     maxBytes: number,
   ): Promise<{ url: string; fields: Record<string, string> }>;
+  /** Copy a file to another key. False when there is nothing at the first. */
+  copy(from: string, to: string): Promise<boolean>;
   /** A stored file's size and first bytes, or null when nothing is there. */
   peek(key: string): Promise<{ size: number; head: Uint8Array } | null>;
   /** A link that fetches the file for a short while, served as this type. */
@@ -97,6 +116,25 @@ export const s3Pictures: PictureStore = {
       Fields: { "Content-Type": type },
       Expires: LINK_SECONDS,
     });
+  },
+
+  async copy(from, to) {
+    s3 ??= new S3Client({});
+    try {
+      await s3.send(
+        new CopyObjectCommand({
+          Bucket: bucket(),
+          // The keys are letters, digits, slashes and one dot (parsePictureRef),
+          // so there is nothing in them to escape.
+          CopySource: `${bucket()}/${from}`,
+          Key: to,
+        }),
+      );
+      return true;
+    } catch (cause) {
+      if ((cause as { name?: string }).name === "NoSuchKey") return false;
+      throw cause;
+    }
   },
 
   async peek(key) {
@@ -186,34 +224,48 @@ export async function startCoverUpload(
   }
 
   const ref: PictureRef = { calendarId, pictureId: ulid(), extension: PICTURE_TYPES[contentType] };
-  const upload = await pictures.uploadForm(pictureKey(ref), contentType, PICTURE_MAX_BYTES);
+  const upload = await pictures.uploadForm(incomingPictureKey(ref), contentType, PICTURE_MAX_BYTES);
   return { ok: true, ref: pictureRef(ref), upload, maxBytes: PICTURE_MAX_BYTES };
 }
 
 /**
- * Whether the file a reference names has arrived and is the picture it claims.
+ * Take in the upload a reference names: move it to where pictures are served
+ * from, and say whether it is the picture it claims to be.
  *
- * A file that fails is removed. It is in a folder nothing reads from unless a
- * calendar points at it, so leaving it would harm nobody, but it would be
- * there for ever.
+ * Copied first and checked second, in that order on purpose. The sender can
+ * still write to the incoming file, so a check made there could be passed
+ * with one file and followed by another. The copy is out of their reach, and
+ * it is the copy that is read. A copy that fails the check is removed, and
+ * the incoming file goes either way.
+ *
+ * After this returns ok, the picture is at pictureKey(ref) and nothing points
+ * at it yet. A caller that then fails to set it as the cover must remove it.
  */
-export async function checkUploaded(
+export async function acceptUpload(
   ref: PictureRef,
   pictures: PictureStore = s3Pictures,
 ): Promise<{ readonly ok: true } | { readonly ok: false; readonly detail: string }> {
+  const incoming = incomingPictureKey(ref);
   const key = pictureKey(ref);
-  const found = await pictures.peek(key);
-  if (found === null) return { ok: false, detail: "no picture has been uploaded for that cover" };
 
-  if (found.size > PICTURE_MAX_BYTES) {
-    await pictures.remove(key);
-    return { ok: false, detail: "that picture is too large" };
+  if (!(await pictures.copy(incoming, key))) {
+    return { ok: false, detail: "no picture has been uploaded for that cover" };
   }
-  if (sniffPictureType(found.head) !== pictureRefType(ref)) {
-    await pictures.remove(key);
-    return { ok: false, detail: "that file is not the kind of picture it says it is" };
-  }
-  return { ok: true };
+  await pictures.remove(incoming).catch(() => undefined);
+
+  const found = await pictures.peek(key);
+  const problem =
+    found === null
+      ? "no picture has been uploaded for that cover"
+      : found.size > PICTURE_MAX_BYTES
+        ? "that picture is too large"
+        : sniffPictureType(found.head) !== pictureRefType(ref)
+          ? "that file is not the kind of picture it says it is"
+          : null;
+  if (problem === null) return { ok: true };
+
+  await pictures.remove(key).catch(() => undefined);
+  return { ok: false, detail: problem };
 }
 
 export type CoverLink =

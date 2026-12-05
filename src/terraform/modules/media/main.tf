@@ -9,8 +9,8 @@
 # /media/* path, and a calendar's cover turned out not to be public.
 #
 # The API function's permission to use the bucket is in modules/api, beside the
-# rest of that function's role. This module is the bucket and the two settings
-# that keep it shut.
+# rest of that function's role. This module is the bucket, the two settings
+# that keep it shut, and the rule that clears uploads nobody claimed.
 # ---------------------------------------------------------------------------
 
 data "aws_caller_identity" "current" {}
@@ -34,6 +34,28 @@ resource "aws_s3_bucket_public_access_block" "media" {
   block_public_policy     = true
   ignore_public_acls      = true
   restrict_public_buckets = true
+}
+
+# An upload lands under incoming/ and is copied out when a calendar is pointed
+# at it (modules/api, and pictures.ts in the API). Whatever is still there a
+# day later was never set as anything: a form asked for and not used to the
+# end, or a file that was refused. One rule, so abandoned uploads cost a day of
+# storage and not for ever.
+resource "aws_s3_bucket_lifecycle_configuration" "media" {
+  bucket = aws_s3_bucket.media.id
+
+  rule {
+    id     = "expire-unclaimed-uploads"
+    status = "Enabled"
+
+    filter {
+      prefix = "incoming/"
+    }
+
+    expiration {
+      days = 1
+    }
+  }
 }
 
 data "aws_iam_policy_document" "tls_only" {

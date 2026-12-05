@@ -56,7 +56,7 @@ export { accessTo } from "./access.js";
 export { createCalendar, deleteCalendar, editCalendar, listCalendars } from "./calendars.js";
 export { createEvent, deleteEvent, editEvent } from "./events.js";
 export { removeMember } from "./members.js";
-export { checkUploaded, coverLink, startCoverUpload } from "./pictures.js";
+export { acceptUpload, coverLink, startCoverUpload } from "./pictures.js";
 export { getProfile, putProfile } from "./profile.js";
 export { clearRsvp, putRsvp, setTicket } from "./rsvps.js";
 export { changesSince } from "./changes.js";

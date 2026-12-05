@@ -55,8 +55,9 @@ const fetching = new Map<string, Promise<string | null>>();
  *
  * Null when it cannot be had: offline, signed out, no longer a member, or the
  * calendar has moved on to another cover. None of those is worth telling the
- * person about. The cover is drawn as absent, and the next time it is drawn
- * this is asked again.
+ * person about. The cover is drawn as absent, and this is asked again the
+ * next time a screen showing it is opened; a screen already open does not
+ * keep trying.
  */
 export function fetchPicture(value: string): Promise<string | null> {
   const have = cachedPicture(value);
@@ -134,8 +135,11 @@ export async function uploadCover(
   });
   if (!started.ok) {
     const { error } = started;
-    // 401 is a stale token, not a bad picture: the sync deals with it.
-    const final = error.kind === "status" && error.status >= 400 && error.status < 500 && error.status !== 401;
+    // Only the answers that are about this picture or this person: a body the
+    // server will not take, not an owner, not a member. Anything else (a stale
+    // token, being asked to slow down, a timeout) says nothing about the
+    // picture, and dropping it for that would lose what the person picked.
+    const final = error.kind === "status" && [400, 403, 404].includes(error.status);
     return { kind: final ? "refused" : "later", detail: error.detail };
   }
 
@@ -154,7 +158,11 @@ export async function uploadCover(
   } catch (cause) {
     return { kind: "later", detail: String(cause) };
   }
-  if (status >= 400 && status < 500) {
+  // 400 and 413 are storage saying the file itself breaks the form's rules,
+  // too large above all. Everything else is tried again with a fresh form: a
+  // 403 from storage is as likely a form that lapsed on a slow connection, or
+  // a phone whose clock is wrong, as anything the picture did.
+  if (status === 400 || status === 413) {
     return { kind: "refused", detail: `storage refused the picture (${status})` };
   }
   if (status < 200 || status >= 300) {

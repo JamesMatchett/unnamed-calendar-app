@@ -18,6 +18,7 @@ import type {
   CalendarItem,
   Instant,
   MembershipItem,
+  PictureRef,
   UserId,
 } from "@calder/core";
 import {
@@ -49,7 +50,7 @@ import {
 
 import { accessTo } from "./access.js";
 import { client } from "./db.js";
-import { type PictureStore, checkUploaded, s3Pictures } from "./pictures.js";
+import { type PictureStore, acceptUpload, s3Pictures } from "./pictures.js";
 
 /** ConditionExpression failures arrive as this, and are ordinary here. */
 const isConditionFailure = (cause: unknown): boolean =>
@@ -346,6 +347,9 @@ export async function editCalendar(
     ":actor": actor,
   };
 
+  // A picture this edit took in. If the edit then fails, nothing points at it.
+  let accepted: PictureRef | null = null;
+
   for (const [field, attribute] of Object.entries(EDITABLE)) {
     const value = edit[field as keyof typeof EDITABLE];
     if (value === undefined) continue;
@@ -358,12 +362,14 @@ export async function editCalendar(
         return { ok: false, status: 400, detail: "that cannot be used as this calendar's cover" };
       }
       // The moment a picture starts to matter: until a calendar points at it
-      // nobody can fetch it. So this is where the file is read back and has
-      // to be what it says it is.
+      // nobody can fetch it. So this is where the upload is taken in and has
+      // to be what it says it is. Not for the cover the calendar already has:
+      // that was taken in when it was set, and its upload is long gone.
       const ref = parsePictureRef(value);
-      if (ref !== null) {
-        const checked = await checkUploaded(ref, pictures);
-        if (!checked.ok) return { ok: false, status: 400, detail: checked.detail };
+      if (ref !== null && value !== access.calendar.coverImageUrl) {
+        const taken = await acceptUpload(ref, pictures);
+        if (!taken.ok) return { ok: false, status: 400, detail: taken.detail };
+        accepted = ref;
       }
     }
     sets.push(`#${attribute} = :${attribute}`);
@@ -398,6 +404,8 @@ export async function editCalendar(
     }
     return { ok: true, calendar };
   } catch (cause) {
+    // The picture was taken in for an edit that did not happen.
+    if (accepted !== null) await pictures.remove(pictureKey(accepted)).catch(() => undefined);
     if (!isConditionFailure(cause)) throw cause;
     // Somebody else got there first. 409 rather than an overwrite, and the
     // client re-syncs and re-applies rather than being told it succeeded.

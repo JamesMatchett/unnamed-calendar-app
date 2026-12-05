@@ -982,6 +982,25 @@ function queueCalendarWrite(
   if (sendableCover(patch.coverImage) === undefined) delete edit["coverImage"];
   if (Object.keys(edit).length === 0) return;
 
+  // One row per calendar, so an edit made while another is still waiting has
+  // to carry that one's changes with it. Replacing the row outright sent only
+  // the newest change, and the server's reply then put the older one back as
+  // it was: rename a calendar offline, turn on a setting, and the name was
+  // lost. It mattered less before a cover took a moment to send. The version
+  // stays the waiting row's, which is the one the server last confirmed.
+  const waiting = db.getFirstSync<{ body: string }>(
+    "SELECT body FROM mutation_queue WHERE mutation_id = ?",
+    [`calendar-edit:${calendarId}`],
+  );
+  let unsent: Record<string, unknown> = {};
+  if (waiting) {
+    try {
+      unsent = JSON.parse(waiting.body) as Record<string, unknown>;
+    } catch {
+      unsent = {};
+    }
+  }
+
   db.runSync(
     `INSERT OR REPLACE INTO mutation_queue (mutation_id, calendar_id, method, path, body, queued_at)
      VALUES (?,?, 'PATCH', ?, ?, ?)`,
@@ -989,7 +1008,7 @@ function queueCalendarWrite(
       `calendar-edit:${calendarId}`,
       calendarId,
       `/v1/calendars/${calendarId}`,
-      JSON.stringify({ ...edit, version: row.version }),
+      JSON.stringify({ version: row.version, ...unsent, ...edit }),
       new Date().toISOString(),
     ],
   );

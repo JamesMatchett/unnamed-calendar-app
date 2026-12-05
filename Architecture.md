@@ -302,15 +302,19 @@ people on the trip. So:
 - **One private bucket, no CloudFront, no public address.** Everything is blocked at the
   bucket, and nothing in it can be fetched without a link the API has signed.
 - **Sending.** `POST /v1/calendars/{id}/cover` (owners only) answers with a presigned POST
-  form for one key under `cal/{calendarId}/`. The form's policy pins the content type and a
-  size range, so S3 itself refuses a body that is too large or re-labelled. A form, not a
-  presigned `PUT`, because a `PUT` cannot carry a size range.
+  form for one key under `incoming/{calendarId}/`. The form's policy pins the content type
+  and a size range, so S3 itself refuses a body that is too large or re-labelled. A form,
+  not a presigned `PUT`, because a `PUT` cannot carry a size range.
 - **Setting.** The cover is set by the ordinary calendar edit, to a reference
-  `pic:{calendarId}/{pictureId}.{ext}`. Before storing it the API reads the file's first
-  bytes back and requires them to be the type the reference claims (`sniffPictureType` in
-  core); a file that fails is deleted. The reference's calendar must be the calendar being
-  edited. A web address is refused as a cover: it would have every member's phone call a
-  server one owner chose.
+  `pic:{calendarId}/{pictureId}.{ext}`. The API copies the upload from `incoming/` to
+  `cal/{calendarId}/`, reads the copy's first bytes and requires them to be the type the
+  reference claims (`sniffPictureType` in core); a copy that fails is deleted. Two folders
+  because a signed form can be used again until it lapses: it can only write to
+  `incoming/`, so a picture cannot be swapped after it was checked. It also means an old
+  reference cannot be set again, since its upload is gone. S3 empties `incoming/` after a
+  day. The check reads the header and does not decode the whole file. The reference's
+  calendar must be the calendar being edited. A web address is refused as a cover: it
+  would have every member's phone call a server one owner chose.
 - **Reading.** `GET /v1/calendars/{id}/cover` signs a five-minute link for an active member,
   and only for the picture the calendar shows now. Nobody names a picture when asking, so a
   replaced picture, or one uploaded and never set, has no route to it. The phone keeps the
@@ -321,8 +325,7 @@ people on the trip. So:
   and no `sharp`: one size is enough until a screen needs a thumbnail.
 - **What it does not do.** A picture a member has fetched cannot be taken back, and a link
   already signed works until it lapses. Pictures of a deleted calendar stay in the bucket
-  (the calendar is restorable for 30 days, §8.5, and nothing removes them after). A picture
-  uploaded and never set is unreachable but also never removed.
+  (the calendar is restorable for 30 days, §8.5, and nothing removes them after).
 
 Shared photo albums (a Google Photos or iCloud shared album attached to a calendar, with a
 notification when photos are added) are an idea for later and are not designed. They would

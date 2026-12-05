@@ -110,6 +110,18 @@ export const looksLikePictureRef = (value: unknown): boolean =>
 /** The type a reference's extension stands for. */
 export const pictureRefType = (ref: PictureRef): PictureType => EXTENSIONS[ref.extension] as PictureType;
 
-/** Where a picture's bytes are kept. One folder per calendar. */
+/** Where a picture's bytes are kept once checked. One folder per calendar. */
 export const pictureKey = (ref: PictureRef): string =>
   `cal/${ref.calendarId}/${ref.pictureId}.${ref.extension}`;
+
+/**
+ * Where an upload lands, before anything has looked at it.
+ *
+ * A different folder from pictureKey on purpose. The form a sender is given
+ * can be used again until it lapses, so whatever it can write to cannot be
+ * trusted to stay as it was when it was checked. It can only write here. A
+ * picture is copied out to pictureKey, checked there, and nothing a sender
+ * holds can touch that copy.
+ */
+export const incomingPictureKey = (ref: PictureRef): string =>
+  `incoming/${ref.calendarId}/${ref.pictureId}.${ref.extension}`;

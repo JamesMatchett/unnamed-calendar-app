@@ -227,8 +227,14 @@ Found on the first phone run, 5 December:
       link to read it. To finish: apply the Terraform (the bucket, and the API function's
       permission to use it, which is IAM and so must be applied from a laptop, not by CI),
       then a new build, then check on two phones. Left out: event photos and the profile
-      picture still stay on the phone that picked them; pictures of a deleted calendar and
-      uploads never set as a cover are not removed from the bucket.
+      picture still stay on the phone that picked them; pictures of a deleted calendar are
+      not removed from the bucket.
+- [ ] **A deleted calendar's id can be used again once its META item has expired.** Found
+      while reviewing the upload, not caused by it. `createCalendar` is a conditional put
+      on META alone, and the 30-day TTL removes META while events, memberships and the
+      change log stay in the partition. Whoever re-creates that id becomes owner of what
+      is left. Old cover pictures are not reachable this way (an old reference cannot be
+      set again), but old events may be. Not verified end to end.
 - [x] **Every reinstall adds another "My own plans".** Fixed in code, not yet seen on a
       phone. The calendar's id is derived from the account (`ownPlansCalendarId` in core)
       and the phone re-keys to it at sign-in while its create is unsent (`adoptOwnPlansId`
