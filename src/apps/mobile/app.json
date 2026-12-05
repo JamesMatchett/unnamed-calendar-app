@@ -103,6 +103,13 @@
     "experiments": {
       "typedRoutes": true
     },
+    "owner": "coolesthands",
+    "extra": {
+      "eas": {
+        "projectId": "c4504761-1fbd-43e7-b187-d58aa563cd98"
+      }
+    },
+    "//extra": "Which EAS project and Expo account a build belongs to. Written by hand from what `eas init` printed. Left to itself, eas init also copies the evaluated calderEnvironment and calderApiUrl in here; those are worked out per build profile by app.config.ts and must not be pinned in this file.",
     "//plugins.expo-image-picker": "Without this the Info.plist has no NSPhotoLibraryUsageDescription, so iOS shows no Photos row for the app in Settings and a real build crashes on the first request.",
     "//plugins.expo-notifications": "Reminders are local notifications and work in Expo Go today. Remote push does NOT: it was removed from Expo Go in SDK 53, so news about other people reaches the lock screen only in a real build, and only once there is a server to send it. The plugin is here so the icon and Android channel are right when that build happens.",
     "//plugins.expo-calendar": "Same reason: NSCalendarsFullAccessUsageDescription must exist before iOS will show the permission sheet at all. Reminders are switched off deliberately; the app reads and writes events and asking for reminders too would be requesting access it never uses. The code imports expo-calendar/legacy, not the package default, because the newer API in SDK 57 throws in Expo Go.",

@@ -131,9 +131,12 @@ Do these in order. The first one may be urgent for a different reason: data.
       compiles in `api.calandder.com`, which does not exist. Build with
       `eas build --platform ios --profile testflight`, upload with
       `eas submit --platform ios --profile testflight`.
-- [ ] **Initialise EAS.** (You) No Expo login on the Mac, no `eas` CLI, no
-      `extra.eas.projectId` in `app.json`. `npx eas-cli login`, `eas init`, commit the id.
-      Not needed if you archive from Xcode instead.
+- [x] **Initialise EAS.** Done 5 December. Expo account `coolesthands`, project id in
+      `extra.eas.projectId` in `app.json`. Two traps met on the way. `eas.json` cannot hold
+      `"//"` note keys: the CLI rejects unknown keys, so its notes are JSON5 comments. And
+      `eas init` writes more than the id into `app.json`: it copies in the evaluated
+      `calderEnvironment` and `calderApiUrl`, which `app.config.ts` sets per profile. Add
+      the id by hand instead.
 - [x] **Keep Sign in with Apple switched on at the App ID.** EAS syncs capabilities to the
       app's entitlements and turns off ones the app does not declare. The app declared none
       (sign-in is Cognito's web flow), but the App ID has it on by hand because the Services
