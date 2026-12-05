@@ -45,8 +45,10 @@ laptop with `-target`. A full plan afterwards shows only the Apple identity prov
 which is always there. **Anyone restoring this table again should expect the same
 two-step.**
 
-Nothing has written to the table since, so the change feed is proven wired, not proven
-working. The phone check below is the proof.
+The change-log function ran without error at 00:37 UTC, the moment the Release build
+opened signed in on the simulator, so the stream reaches it. What that write was has not
+been traced, and an event made on one phone arriving on another is still unproven. The
+phone check below is the proof.
 
 In order:
 
@@ -148,9 +150,17 @@ Do these in order. The first one may be urgent for a different reason: data.
 - [ ] **Signing.** (You) No certificate, no provisioning profile and no archive on this
       Mac. The first `eas build` makes them after an Apple login with 2FA (team
       `K9S677LMQS`). Decline the push key: nothing sends remote push.
-- [ ] **Run a Release build once before uploading.** No Release build has ever been
-      recorded, only Expo Go and a Debug dev client. `npx expo run:ios --configuration
-      Release` with Metro stopped, then the same on a real iPhone.
+- [ ] **Run a Release build once before uploading.** Half done. 5 December: a Release
+      build of `18770dc` ran on the iPhone 17 Pro simulator with no Metro. It opened on the
+      agenda, the profile and settings screens drew, Settings showed Server `dev`, and
+      Account answered with an id, so it reached dev with the sign-in already saved on that
+      simulator. Still owed: the same on a real iPhone, which needs signing.
+      `npx expo run:ios --configuration Release` does not work on this Mac, even for the
+      simulator: Expo's CLI demands a signing certificate whenever the app declares
+      associated domains or Sign in with Apple, and there is none. Build the generated
+      workspace with Xcode instead (`npx expo prebuild -p ios`, then `xcodebuild -workspace
+      ios/Calder.xcworkspace -scheme Calder -configuration Release -sdk iphonesimulator`).
+      `pod install` also needs `LANG=en_US.UTF-8` in a shell that has no locale set.
 - [ ] **Decide how testers get in.** (You) Internal testers skip review but each one must
       first accept an invitation as a user on your App Store Connect team (up to 100).
       External testers are added by email alone, but the first build goes through Beta App
