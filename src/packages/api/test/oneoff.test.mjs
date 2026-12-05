@@ -1,0 +1,588 @@
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, test } from "node:test";
+
+import { GetCommand, PutCommand } from "@aws-sdk/lib-dynamodb";
+
+import { SK, calendarPk, ownPlansCalendarId, userPk } from "@calder/core";
+import { TABLE, freshTable } from "./table.mjs";
+
+/**
+ * A one-off event and the people asked to it by name (decision 50), against a
+ * real engine and the built bundle.
+ *
+ * This is a second way to become a member of something another person made,
+ * so what is tested is who can use it: only whoever made the event can ask,
+ * only the person asked can say yes, an invite is worth nothing once the
+ * event behind it is gone, and none of it works for an ordinary calendar or
+ * a person's own plans.
+ */
+
+const {
+  acceptInvite,
+  accessTo,
+  createCalendar,
+  createEvent,
+  declineInvite,
+  deleteCalendar,
+  editCalendar,
+  editEvent,
+  inviteByHandle,
+  inviteLink,
+  isLoggable,
+  joinByInvite,
+  listCalendars,
+  previewInvite,
+  putProfile,
+  removeMember,
+  replaceInviteLink,
+  route,
+  useClient,
+  waitingInvites,
+} = await import("../dist/index.mjs");
+
+const JAMES = "01USERJAMES00000000000000";
+const SARAH = "01USERSARAH00000000000000";
+const LUKE = "01USERLUKE000000000000000";
+const DINNER_CAL = "ONE01CALDINNER00000000000000";
+const DRINKS_CAL = "ONE01CALDRINKS00000000000000";
+const TRIP = "01CALTRIP0000000000000000";
+const DINNER = "01EVDINNER000000000000000";
+const NOW = "2026-12-05T12:00:00.000Z";
+const LATER = "2026-12-06T09:00:00.000Z";
+
+const NEW = {
+  name: "Dinner",
+  mode: "continuous",
+  defaultTz: "Europe/London",
+  collectAvailability: true,
+  allowMemberEvents: true,
+  travelMode: "plane",
+  isPrivate: false,
+};
+
+const NEW_EVENT = {
+  title: "Dinner",
+  description: null,
+  startUtc: "2026-12-12T19:30:00.000Z",
+  endUtc: null,
+  tz: "Europe/London",
+  localWall: "2026-12-12T19:30",
+  precision: "datetime",
+  locationName: "Dishoom",
+  locationAddress: null,
+  ticketsRequired: false,
+  ticketUrl: null,
+  imageKey: null,
+};
+
+let db;
+let close;
+
+beforeEach(async () => {
+  ({ db, close } = await freshTable());
+  // Three accounts, each with the handle people know them by.
+  await putProfile(TABLE, JAMES, { displayName: "James", handle: "james" }, NOW, db);
+  await putProfile(TABLE, SARAH, { displayName: "Sarah", handle: "sarah" }, NOW, db);
+  await putProfile(TABLE, LUKE, { displayName: "Luke", handle: "luke" }, NOW, db);
+});
+
+afterEach(() => {
+  useClient(undefined);
+  db?.destroy?.();
+  close?.();
+});
+
+const get = async (pk, sk) =>
+  (await db.send(new GetCommand({ TableName: TABLE, Key: { PK: pk, SK: sk }, ConsistentRead: true })))
+    .Item;
+
+const member = (calendarId, userId) => get(calendarPk(calendarId), SK.member(userId));
+const invite = (calendarId, userId) => get(userPk(userId), SK.pendingInviteForUser(calendarId));
+
+/** James's one-off dinner: its calendar and the one event in it. */
+async function dinner() {
+  const made = await createCalendar(TABLE, DINNER_CAL, JAMES, "James", NEW, NOW, db);
+  assert.equal(made.ok, true);
+  const event = await createEvent(TABLE, DINNER_CAL, DINNER, JAMES, NEW_EVENT, NOW, db);
+  assert.equal(event.ok, true);
+}
+
+// --- what kind of calendar it is ---------------------------------------------
+
+test("a one-off event's calendar takes no arrivals and no events from a guest", async () => {
+  // Asked for both, as an ordinary calendar's create would.
+  const made = await createCalendar(TABLE, DINNER_CAL, JAMES, "James", NEW, NOW, db);
+  assert.equal(made.calendar.collectAvailability, false);
+  assert.equal(made.calendar.allowMemberEvents, false);
+  assert.equal(made.calendar.allowMemberInvites, false);
+
+  // And an edit cannot switch any of them on. The rest of the edit stands.
+  const edited = await editCalendar(
+    TABLE,
+    DINNER_CAL,
+    JAMES,
+    { name: "Late dinner", collectAvailability: true, allowMemberEvents: true, allowMemberInvites: true, version: 1 },
+    LATER,
+    db,
+  );
+  assert.equal(edited.ok, true);
+  assert.equal(edited.calendar.name, "Late dinner");
+  assert.equal(edited.calendar.collectAvailability, false);
+  assert.equal(edited.calendar.allowMemberEvents, false);
+  assert.equal(edited.calendar.allowMemberInvites, false);
+});
+
+test("a guest cannot add a second event for everybody else to be shown", async () => {
+  await dinner();
+  await inviteByHandle(TABLE, DINNER_CAL, JAMES, "sarah", NOW, db);
+  await acceptInvite(TABLE, DINNER_CAL, SARAH, "Sarah", LATER, db);
+
+  const added = await createEvent(TABLE, DINNER_CAL, "01EVOTHER0000000000000000", SARAH, NEW_EVENT, LATER, db);
+  assert.equal(added.ok, false);
+  assert.equal(added.status, 403);
+});
+
+test("a one-off event never has a link, whoever asks and whatever the table holds", async () => {
+  await dinner();
+
+  const made = await inviteLink(TABLE, DINNER_CAL, JAMES, NOW, db);
+  assert.equal(made.ok, false);
+  assert.equal(made.status, 409);
+  assert.equal((await replaceInviteLink(TABLE, DINNER_CAL, JAMES, NOW, db)).status, 409);
+  assert.equal((await get(calendarPk(DINNER_CAL), SK.meta())).inviteId, undefined);
+
+  // A link's item put there by something else, with the calendar naming it,
+  // which is everything a working link has. It still opens nothing.
+  const token = "0123456789abcdef0123456789abcdef";
+  const { inviteIdOf } = await import("../dist/index.mjs");
+  const { invitePk } = await import("@calder/core");
+  await db.send(
+    new PutCommand({
+      TableName: TABLE,
+      Item: {
+        PK: invitePk(inviteIdOf(token)),
+        SK: SK.meta(),
+        entityType: "invite",
+        calendarId: DINNER_CAL,
+        token,
+        createdBy: JAMES,
+        createdAt: NOW,
+        useCount: 0,
+      },
+    }),
+  );
+  const { UpdateCommand } = await import("@aws-sdk/lib-dynamodb");
+  await db.send(
+    new UpdateCommand({
+      TableName: TABLE,
+      Key: { PK: calendarPk(DINNER_CAL), SK: SK.meta() },
+      UpdateExpression: "SET inviteId = :id, requireApproval = :no",
+      ExpressionAttributeValues: { ":id": inviteIdOf(token), ":no": false },
+    }),
+  );
+  assert.equal((await previewInvite(TABLE, token, LUKE, db)).ok, false);
+  assert.equal((await joinByInvite(TABLE, token, LUKE, "Luke", NOW, db)).ok, false);
+  assert.equal(await member(DINNER_CAL, LUKE), undefined);
+});
+
+// --- asking ------------------------------------------------------------------
+
+test("whoever made the event asks somebody by handle, and they are kept an invite", async () => {
+  await dinner();
+
+  const asked = await inviteByHandle(TABLE, DINNER_CAL, JAMES, "sarah", NOW, db);
+  assert.equal(asked.ok, true);
+  assert.deepEqual(asked.invited, { userId: SARAH, handle: "sarah", displayName: "Sarah", state: "invited" });
+
+  // An invite and not a membership: nothing is in Sarah's agenda until she
+  // says yes, and she cannot read the event's calendar.
+  const kept = await invite(DINNER_CAL, SARAH);
+  assert.equal(kept.invitedBy, JAMES);
+  assert.equal(kept.calendarId, DINNER_CAL);
+  assert.equal(await member(DINNER_CAL, SARAH), undefined);
+  assert.equal((await accessTo(TABLE, DINNER_CAL, SARAH, db)).ok, false);
+  assert.deepEqual(await listCalendars(TABLE, SARAH, db), []);
+});
+
+test("the handle is taken as people write it", async () => {
+  await dinner();
+  const asked = await inviteByHandle(TABLE, DINNER_CAL, JAMES, "&Sarah", NOW, db);
+  assert.equal(asked.ok, true);
+  assert.equal(asked.invited.userId, SARAH);
+});
+
+test("asking twice leaves the first invite standing", async () => {
+  await dinner();
+  await inviteByHandle(TABLE, DINNER_CAL, JAMES, "sarah", NOW, db);
+  const again = await inviteByHandle(TABLE, DINNER_CAL, JAMES, "sarah", LATER, db);
+  assert.equal(again.ok, true);
+  assert.equal(again.invited.state, "invited");
+  assert.equal((await invite(DINNER_CAL, SARAH)).invitedAt, NOW);
+});
+
+test("the invite is outside the calendar's partition, so no guest's phone is sent it", async () => {
+  await dinner();
+  await inviteByHandle(TABLE, DINNER_CAL, JAMES, "sarah", NOW, db);
+  const kept = await invite(DINNER_CAL, SARAH);
+  // The feed is the calendar's partition. Who has been asked and not yet
+  // answered is between them and whoever asked.
+  assert.equal(isLoggable(kept.PK, kept.SK), false);
+});
+
+test("nobody is asked by a handle nobody holds", async () => {
+  await dinner();
+  for (const handle of ["nobody", "", "sa", 42, null, undefined]) {
+    const asked = await inviteByHandle(TABLE, DINNER_CAL, JAMES, handle, NOW, db);
+    assert.equal(asked.ok, false);
+    assert.equal(asked.status, 404);
+  }
+});
+
+test("a handle somebody gave up does not still reach them", async () => {
+  await dinner();
+  // The claim for the old handle is left behind when its release does not
+  // run. The profile is what says whose a handle is.
+  await putProfile(TABLE, SARAH, { handle: "sarah.b" }, LATER, db);
+  await db.send(
+    new PutCommand({
+      TableName: TABLE,
+      Item: { PK: "HANDLE#sarah", SK: SK.meta(), entityType: "handle", handle: "sarah", userId: SARAH, claimedAt: NOW },
+    }),
+  );
+
+  const stale = await inviteByHandle(TABLE, DINNER_CAL, JAMES, "sarah", LATER, db);
+  assert.equal(stale.ok, false);
+  assert.equal(stale.status, 404);
+  assert.equal(await invite(DINNER_CAL, SARAH), undefined);
+  assert.equal((await inviteByHandle(TABLE, DINNER_CAL, JAMES, "sarah.b", LATER, db)).ok, true);
+});
+
+test("nobody asks themselves", async () => {
+  await dinner();
+  const asked = await inviteByHandle(TABLE, DINNER_CAL, JAMES, "james", NOW, db);
+  assert.equal(asked.ok, false);
+  assert.equal(asked.status, 409);
+});
+
+test("only whoever made the event may ask people to it", async () => {
+  await dinner();
+
+  // Somebody outside it is told what they are told about any calendar.
+  const stranger = await inviteByHandle(TABLE, DINNER_CAL, LUKE, "sarah", NOW, db);
+  assert.equal(stranger.ok, false);
+  assert.equal(stranger.status, 404);
+
+  // A guest cannot bring a guest.
+  await inviteByHandle(TABLE, DINNER_CAL, JAMES, "sarah", NOW, db);
+  await acceptInvite(TABLE, DINNER_CAL, SARAH, "Sarah", LATER, db);
+  const guest = await inviteByHandle(TABLE, DINNER_CAL, SARAH, "luke", LATER, db);
+  assert.equal(guest.ok, false);
+  assert.equal(guest.status, 403);
+  assert.equal(await invite(DINNER_CAL, LUKE), undefined);
+});
+
+test("nobody is asked by name to an ordinary calendar, or to a person's own plans", async () => {
+  await createCalendar(TABLE, TRIP, JAMES, "James", NEW, NOW, db);
+  const trip = await inviteByHandle(TABLE, TRIP, JAMES, "sarah", NOW, db);
+  assert.equal(trip.ok, false);
+  assert.equal(trip.status, 409);
+  assert.equal(await invite(TRIP, SARAH), undefined);
+
+  const mine = ownPlansCalendarId(JAMES);
+  await createCalendar(TABLE, mine, JAMES, "James", NEW, NOW, db);
+  const own = await inviteByHandle(TABLE, mine, JAMES, "sarah", NOW, db);
+  assert.equal(own.ok, false);
+  assert.equal(own.status, 409);
+  assert.equal(await invite(mine, SARAH), undefined);
+});
+
+// --- being asked ---------------------------------------------------------------
+
+test("the person asked is shown the event and who asked, and nobody else is", async () => {
+  await dinner();
+  await inviteByHandle(TABLE, DINNER_CAL, JAMES, "sarah", NOW, db);
+
+  assert.deepEqual(await waitingInvites(TABLE, SARAH, db), [
+    {
+      calendarId: DINNER_CAL,
+      eventId: DINNER,
+      title: "Dinner",
+      time: {
+        startUtc: NEW_EVENT.startUtc,
+        tz: "Europe/London",
+        localWall: "2026-12-12T19:30",
+        precision: "datetime",
+      },
+      locationName: "Dishoom",
+      invitedByName: "James",
+      invitedAt: NOW,
+    },
+  ]);
+  assert.deepEqual(await waitingInvites(TABLE, LUKE, db), []);
+  assert.deepEqual(await waitingInvites(TABLE, JAMES, db), []);
+});
+
+test("invites are listed soonest event first", async () => {
+  await dinner();
+  await createCalendar(TABLE, DRINKS_CAL, LUKE, "Luke", { ...NEW, name: "Drinks" }, NOW, db);
+  await createEvent(
+    TABLE,
+    DRINKS_CAL,
+    "01EVDRINKS000000000000000",
+    LUKE,
+    { ...NEW_EVENT, title: "Drinks", startUtc: "2026-12-08T18:00:00.000Z", localWall: "2026-12-08T18:00" },
+    NOW,
+    db,
+  );
+  await inviteByHandle(TABLE, DINNER_CAL, JAMES, "sarah", NOW, db);
+  await inviteByHandle(TABLE, DRINKS_CAL, LUKE, "sarah", NOW, db);
+
+  assert.deepEqual((await waitingInvites(TABLE, SARAH, db)).map((i) => i.title), ["Drinks", "Dinner"]);
+});
+
+test("saying yes makes a member, by the one way in, and uses the invite up", async () => {
+  await dinner();
+  await inviteByHandle(TABLE, DINNER_CAL, JAMES, "sarah", NOW, db);
+
+  const yes = await acceptInvite(TABLE, DINNER_CAL, SARAH, "Sarah from Apple", LATER, db);
+  assert.equal(yes.ok, true);
+  assert.equal(yes.outcome, "joined");
+  assert.equal(yes.calendar.calendarId, DINNER_CAL);
+  assert.equal(yes.membership.role, "member");
+  assert.equal(yes.membership.invitedBy, JAMES);
+  // The name they chose, not the provider's.
+  assert.equal(yes.membership.displayName, "Sarah");
+
+  assert.equal((await accessTo(TABLE, DINNER_CAL, SARAH, db)).ok, true);
+  assert.deepEqual(await listCalendars(TABLE, SARAH, db), [DINNER_CAL]);
+  assert.equal(await invite(DINNER_CAL, SARAH), undefined);
+  assert.deepEqual(await waitingInvites(TABLE, SARAH, db), []);
+
+  // Said twice, because the phone never heard the first answer.
+  const again = await acceptInvite(TABLE, DINNER_CAL, SARAH, "Sarah", LATER, db);
+  assert.equal(again.ok, true);
+  assert.equal(again.outcome, "already");
+});
+
+test("asking somebody who is already in writes nothing", async () => {
+  await dinner();
+  await inviteByHandle(TABLE, DINNER_CAL, JAMES, "sarah", NOW, db);
+  await acceptInvite(TABLE, DINNER_CAL, SARAH, "Sarah", LATER, db);
+
+  const asked = await inviteByHandle(TABLE, DINNER_CAL, JAMES, "sarah", LATER, db);
+  assert.equal(asked.ok, true);
+  assert.equal(asked.invited.state, "member");
+  assert.equal(await invite(DINNER_CAL, SARAH), undefined);
+});
+
+test("only the person asked can say yes", async () => {
+  await dinner();
+  await inviteByHandle(TABLE, DINNER_CAL, JAMES, "sarah", NOW, db);
+
+  // Luke has seen the id, or guessed it. There is no invite of his.
+  const luke = await acceptInvite(TABLE, DINNER_CAL, LUKE, "Luke", LATER, db);
+  assert.equal(luke.ok, false);
+  assert.equal(luke.status, 404);
+  assert.equal(await member(DINNER_CAL, LUKE), undefined);
+  // And Sarah's is still hers to use.
+  assert.notEqual(await invite(DINNER_CAL, SARAH), undefined);
+});
+
+test("an invite somebody wrote for themselves lets them into nothing", async () => {
+  // Nobody can write to the table but the API. If an invite turned up that
+  // the event's maker did not make, it still has to be worth nothing.
+  await dinner();
+  const forged = (calendarId, invitedBy) =>
+    db.send(
+      new PutCommand({
+        TableName: TABLE,
+        Item: {
+          PK: userPk(LUKE),
+          SK: SK.pendingInviteForUser(calendarId),
+          entityType: "pendingInvite",
+          calendarId,
+          userId: LUKE,
+          invitedBy,
+          invitedAt: NOW,
+        },
+      }),
+    );
+
+  // Naming himself as the one who asked: he does not own the event.
+  await forged(DINNER_CAL, LUKE);
+  assert.equal((await acceptInvite(TABLE, DINNER_CAL, LUKE, "Luke", LATER, db)).ok, false);
+  assert.deepEqual(await waitingInvites(TABLE, LUKE, db), []);
+
+  // To an ordinary calendar, and to somebody's own plans, naming their owner.
+  await createCalendar(TABLE, TRIP, JAMES, "James", NEW, NOW, db);
+  await createEvent(TABLE, TRIP, DINNER, JAMES, NEW_EVENT, NOW, db);
+  await forged(TRIP, JAMES);
+  const mine = ownPlansCalendarId(JAMES);
+  await createCalendar(TABLE, mine, JAMES, "James", NEW, NOW, db);
+  await createEvent(TABLE, mine, DINNER, JAMES, NEW_EVENT, NOW, db);
+  await forged(mine, JAMES);
+  for (const calendarId of [TRIP, mine]) {
+    const tried = await acceptInvite(TABLE, calendarId, LUKE, "Luke", LATER, db);
+    assert.equal(tried.ok, false);
+    assert.equal(await member(calendarId, LUKE), undefined);
+  }
+  assert.deepEqual(await waitingInvites(TABLE, LUKE, db), []);
+});
+
+test("saying no removes the invite and leaves no mark", async () => {
+  await dinner();
+  await inviteByHandle(TABLE, DINNER_CAL, JAMES, "sarah", NOW, db);
+
+  assert.equal((await declineInvite(TABLE, DINNER_CAL, SARAH, db)).ok, true);
+  assert.equal(await invite(DINNER_CAL, SARAH), undefined);
+  assert.equal(await member(DINNER_CAL, SARAH), undefined);
+  assert.equal((await acceptInvite(TABLE, DINNER_CAL, SARAH, "Sarah", LATER, db)).ok, false);
+  // Nothing to decline is success, and she can be asked again.
+  assert.equal((await declineInvite(TABLE, DINNER_CAL, SARAH, db)).ok, true);
+  assert.equal((await inviteByHandle(TABLE, DINNER_CAL, JAMES, "sarah", LATER, db)).invited.state, "invited");
+});
+
+// --- an invite is only as good as the event behind it ----------------------------
+
+test("calling the event off withdraws every invite to it", async () => {
+  await dinner();
+  await inviteByHandle(TABLE, DINNER_CAL, JAMES, "sarah", NOW, db);
+
+  const off = await editEvent(TABLE, DINNER_CAL, DINNER, JAMES, { status: "cancelled", version: 1 }, LATER, db);
+  assert.equal(off.ok, true);
+
+  assert.deepEqual(await waitingInvites(TABLE, SARAH, db), []);
+  const yes = await acceptInvite(TABLE, DINNER_CAL, SARAH, "Sarah", LATER, db);
+  assert.equal(yes.ok, false);
+  assert.equal(yes.status, 404);
+  assert.equal(await member(DINNER_CAL, SARAH), undefined);
+});
+
+test("an invite to an event that was never made, or whose calendar is deleted, is worth nothing", async () => {
+  // The calendar's create reached the server and the event's did not.
+  await createCalendar(TABLE, DINNER_CAL, JAMES, "James", NEW, NOW, db);
+  await inviteByHandle(TABLE, DINNER_CAL, JAMES, "sarah", NOW, db);
+  assert.deepEqual(await waitingInvites(TABLE, SARAH, db), []);
+  assert.equal((await acceptInvite(TABLE, DINNER_CAL, SARAH, "Sarah", LATER, db)).ok, false);
+
+  await createEvent(TABLE, DINNER_CAL, DINNER, JAMES, NEW_EVENT, NOW, db);
+  assert.equal((await waitingInvites(TABLE, SARAH, db)).length, 1);
+
+  assert.equal((await deleteCalendar(TABLE, DINNER_CAL, JAMES, LATER, db)).ok, true);
+  assert.deepEqual(await waitingInvites(TABLE, SARAH, db), []);
+  assert.equal((await acceptInvite(TABLE, DINNER_CAL, SARAH, "Sarah", LATER, db)).ok, false);
+  assert.equal(await member(DINNER_CAL, SARAH), undefined);
+});
+
+// --- removal -------------------------------------------------------------------
+
+test("somebody removed comes back only if they are asked again", async () => {
+  await dinner();
+  await inviteByHandle(TABLE, DINNER_CAL, JAMES, "sarah", NOW, db);
+  await acceptInvite(TABLE, DINNER_CAL, SARAH, "Sarah", NOW, db);
+
+  // An invite left beside the membership, which the ordering of the writes
+  // allows if the tidy-up after saying yes never ran.
+  await db.send(
+    new PutCommand({
+      TableName: TABLE,
+      Item: {
+        PK: userPk(SARAH),
+        SK: SK.pendingInviteForUser(DINNER_CAL),
+        entityType: "pendingInvite",
+        calendarId: DINNER_CAL,
+        userId: SARAH,
+        invitedBy: JAMES,
+        invitedAt: NOW,
+      },
+    }),
+  );
+
+  const removed = await removeMember(TABLE, DINNER_CAL, JAMES, SARAH, "removed", LATER, db);
+  assert.equal(removed.ok, true);
+  // The invite went with her, so being removed is not one tap from undone.
+  assert.equal(await invite(DINNER_CAL, SARAH), undefined);
+  assert.equal((await acceptInvite(TABLE, DINNER_CAL, SARAH, "Sarah", LATER, db)).ok, false);
+  assert.equal((await accessTo(TABLE, DINNER_CAL, SARAH, db)).ok, false);
+
+  // James naming her again is his decision at the door, already made.
+  await inviteByHandle(TABLE, DINNER_CAL, JAMES, "sarah", LATER, db);
+  const back = await acceptInvite(TABLE, DINNER_CAL, SARAH, "Sarah", LATER, db);
+  assert.equal(back.ok, true);
+  assert.equal(back.membership.role, "member");
+  // The mark of having been removed outlasts the return.
+  assert.equal(back.membership.wasRemoved, true);
+});
+
+// --- the routes ------------------------------------------------------------------
+
+test("the routes ask, list, accept and decline, and say one thing to a stranger", async () => {
+  process.env.CALDER_TABLE = TABLE;
+  useClient(db);
+  try {
+    const call = (routeKey, uid, path = {}) =>
+      route({
+        version: "2.0",
+        routeKey,
+        pathParameters: path,
+        requestContext: { authorizer: { jwt: { claims: { sub: `sub-${uid}`, uid, name: uid } } } },
+      });
+    const read = (result) => JSON.parse(result.body);
+
+    await dinner();
+
+    const asked = await call("PUT /v1/calendars/{calendarId}/invited/{handle}", JAMES, {
+      calendarId: DINNER_CAL,
+      handle: "sarah",
+    });
+    assert.equal(asked.statusCode, 200);
+    assert.equal(read(asked).invited.userId, SARAH);
+
+    // A handle nobody holds, and a calendar the caller is not in, are the
+    // same bare 404: neither says which ids or handles are real.
+    const nobody = await call("PUT /v1/calendars/{calendarId}/invited/{handle}", JAMES, {
+      calendarId: DINNER_CAL,
+      handle: "nobody",
+    });
+    const outside = await call("PUT /v1/calendars/{calendarId}/invited/{handle}", LUKE, {
+      calendarId: DINNER_CAL,
+      handle: "sarah",
+    });
+    assert.equal(nobody.statusCode, 404);
+    assert.equal(outside.statusCode, 404);
+    assert.deepEqual(read(nobody), { error: "not_found" });
+    assert.deepEqual(read(outside), read(nobody));
+
+    const waiting = await call("GET /v1/me/invites", SARAH);
+    assert.equal(waiting.statusCode, 200);
+    assert.equal(read(waiting).invites.length, 1);
+    assert.equal(read(waiting).invites[0].title, "Dinner");
+    assert.deepEqual(read(await call("GET /v1/me/invites", LUKE)).invites, []);
+
+    // Luke saying yes to Sarah's invite, and to a calendar that does not
+    // exist, are told the same thing.
+    const luke = await call("PUT /v1/me/invites/{calendarId}", LUKE, { calendarId: DINNER_CAL });
+    const nowhere = await call("PUT /v1/me/invites/{calendarId}", LUKE, { calendarId: DRINKS_CAL });
+    assert.equal(luke.statusCode, 404);
+    assert.deepEqual(read(luke), read(nowhere));
+
+    const yes = await call("PUT /v1/me/invites/{calendarId}", SARAH, { calendarId: DINNER_CAL });
+    assert.equal(yes.statusCode, 200);
+    assert.equal(read(yes).outcome, "joined");
+    assert.equal(read(yes).membership.userId, SARAH);
+
+    await call("PUT /v1/calendars/{calendarId}/invited/{handle}", JAMES, {
+      calendarId: DINNER_CAL,
+      handle: "luke",
+    });
+    const no = await call("DELETE /v1/me/invites/{calendarId}", LUKE, { calendarId: DINNER_CAL });
+    assert.equal(no.statusCode, 200);
+    assert.deepEqual(read(await call("GET /v1/me/invites", LUKE)).invites, []);
+
+    // No token, no route: the authoriser is what says who is asking.
+    const anonymous = await route({ version: "2.0", routeKey: "GET /v1/me/invites", requestContext: {} });
+    assert.equal(anonymous.statusCode, 401);
+  } finally {
+    delete process.env.CALDER_TABLE;
+  }
+});

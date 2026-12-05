@@ -18,6 +18,9 @@
  *     the phone draws from. A person who was removed before always waits.
  *   - Everything a caller outside the calendar can be told is in
  *     `InvitePreview`. Every refusal to them is the same 404.
+ *   - A one-off event has no link at all (decision 50). Whoever made it asks
+ *     people by their handle, each is kept an invite only they can use, and
+ *     saying yes ends in the same `admit` as every other way in.
  *
  * THE TOKEN IS OPAQUE, NOT SIGNED. §7 sketched a signed token that a phone
  * could check with no network. A phone that is not in the calendar holds
@@ -36,25 +39,33 @@ import { createHash, randomBytes } from "node:crypto";
 import type {
   CalendarId,
   CalendarItem,
+  EventId,
+  EventItem,
+  EventTime,
   Instant,
   InviteItem,
   JoinRequestItem,
   MembershipItem,
+  PendingInviteItem,
   UserId,
   UserProfileItem,
 } from "@calder/core";
 import {
   GSI1_KEYS,
+  HANDLE_MIN,
   SK,
   SK_PREFIX,
   calendarPk,
   canInvite,
+  handlePk,
   invitePk,
   isActiveMember,
   isInviteToken,
+  isOneOffCalendarId,
   isOwnPlansCalendarId,
   isOwner,
   joinNeedsApproval,
+  normaliseHandle,
   userPk,
 } from "@calder/core";
 import type { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
@@ -124,6 +135,11 @@ async function inviter(
   // person whose plans they are.
   if (isOwnPlansCalendarId(calendarId)) {
     return { ok: false, status: 409, detail: "nobody can be invited to your own plans" };
+  }
+  // A link lets in whoever holds it, and a one-off event is for the people
+  // its maker chose. They are asked by name (inviteByHandle, below).
+  if (isOneOffCalendarId(calendarId)) {
+    return { ok: false, status: 409, detail: "a one-off event has no link; ask people to it by name" };
   }
   if (!canInvite(access.calendar, access.membership)) {
     return { ok: false, status: 403, detail: "only an owner may invite people to this calendar" };
@@ -320,6 +336,9 @@ async function resolve(
   // made for one, so this is only ever true of an item something else put
   // there, which is exactly when it matters.
   if (isOwnPlansCalendarId(invite.calendarId)) return null;
+  // Nor to a one-off event by a link (decision 50), and for the same reason
+  // this is checked although no link can be made for one.
+  if (isOneOffCalendarId(invite.calendarId)) return null;
 
   const meta = await db.send(
     new GetCommand({
@@ -693,6 +712,327 @@ export async function joinByInvite(
   );
   await countUse(table, inviteId, db);
   return { ok: true, outcome: "joined", calendar, membership };
+}
+
+// --- asked by name, to a one-off event (decision 50) --------------------------
+//
+// A one-off event is in none of anybody's calendars. Its maker picks people,
+// and each of them is kept an invite in their own partition: a record, not a
+// link, so there is nothing to forward and nobody but the person named can
+// use it. Saying yes is the same `admit` as every other way in.
+//
+// Only a one-off event's calendar takes these. Asking somebody by name to an
+// ordinary calendar is §7.1 B, which has a question this does not answer:
+// whether "every joiner is approved" still holds for a person an owner named.
+
+/** Who was asked, as the person asking is told. */
+export interface Invited {
+  readonly userId: UserId;
+  readonly handle: string;
+  /** Empty when they have never given a name. */
+  readonly displayName: string;
+  /** "member" when they were in already and nothing was written. */
+  readonly state: "invited" | "member";
+}
+
+export type InviteByNameResult =
+  | { readonly ok: true; readonly invited: Invited }
+  | Fail<403 | 404 | 409>;
+
+/**
+ * Whose handle this is, or null.
+ *
+ * The claim says who took the handle and the profile says whether they still
+ * hold it: a claim can outlive a change of handle (profile.ts), and asking
+ * the person a stale claim names would send the invite to somebody who no
+ * longer answers to that handle. Both reads are consistent, so a handle given
+ * up a moment ago does not still reach its last holder.
+ */
+async function holderOf(
+  table: string,
+  handle: string,
+  db: DynamoDBDocumentClient,
+): Promise<{ readonly userId: UserId; readonly displayName: string } | null> {
+  const claim = await read<{ userId?: unknown }>(table, handlePk(handle), SK.meta(), db);
+  if (typeof claim?.userId !== "string") return null;
+  const userId = claim.userId as UserId;
+  const profile = await read<Partial<UserProfileItem> & { name?: string }>(
+    table,
+    userPk(userId),
+    SK.profile(),
+    db,
+  );
+  if (profile?.handle !== handle) return null;
+  const name = profile.displayName ?? profile.name;
+  return { userId, displayName: typeof name === "string" ? name.trim() : "" };
+}
+
+/**
+ * Ask somebody to a one-off event, by their handle.
+ *
+ * Only whoever made the event may. The person is not added: they are kept an
+ * invite, and they come in when they say yes, because a membership puts
+ * something in a person's agenda and that is theirs to want (approveJoin
+ * says the same of a calendar).
+ *
+ * Asking twice is harmless. The first invite stands with the time it was
+ * first made, and somebody already in is reported as in with nothing written.
+ *
+ * WHO CAN BE ASKED IS ANYBODY WITH A HANDLE. Friends are kept on the phone
+ * and nowhere else, so the server cannot yet tell a friend from a stranger,
+ * and this lets one account put an event's name and its own in front of any
+ * other. What limits it today is that the person has to say yes for anything
+ * to follow. It should be narrowed to accepted friends when friendship
+ * reaches the server (§7.3).
+ */
+export async function inviteByHandle(
+  table: string,
+  calendarId: CalendarId,
+  actor: UserId,
+  rawHandle: unknown,
+  now: Instant,
+  db: DynamoDBDocumentClient = client(),
+): Promise<InviteByNameResult> {
+  const access = await accessTo(table, calendarId, actor, db);
+  if (!access.ok) return { ok: false, status: 404, detail: access.detail };
+  if (!isOneOffCalendarId(calendarId)) {
+    return {
+      ok: false,
+      status: 409,
+      detail: "people are asked by name to a one-off event only; a calendar is joined by its link",
+    };
+  }
+  if (!isOwner(access.membership)) {
+    return { ok: false, status: 403, detail: "only whoever made this event may ask people to it" };
+  }
+
+  const handle = typeof rawHandle === "string" ? normaliseHandle(rawHandle) : "";
+  const holder = handle.length < HANDLE_MIN ? null : await holderOf(table, handle, db);
+  if (holder === null) return { ok: false, status: 404, detail: "nobody has that handle" };
+  if (holder.userId === actor) {
+    return { ok: false, status: 409, detail: "that handle is your own" };
+  }
+
+  const invited = { userId: holder.userId, handle, displayName: holder.displayName };
+  const theirs = await read<MembershipItem>(
+    table,
+    calendarPk(calendarId),
+    SK.member(holder.userId),
+    db,
+  );
+  if (isActiveMember(theirs)) return { ok: true, invited: { ...invited, state: "member" } };
+
+  const invite: PendingInviteItem = {
+    PK: userPk(holder.userId),
+    SK: SK.pendingInviteForUser(calendarId),
+    entityType: "pendingInvite",
+    calendarId,
+    userId: holder.userId,
+    invitedBy: actor,
+    invitedAt: now,
+  };
+  try {
+    await db.send(
+      new PutCommand({
+        TableName: table,
+        Item: invite,
+        ConditionExpression: "attribute_not_exists(SK)",
+      }),
+    );
+  } catch (cause) {
+    if (!isConditionFailure(cause)) throw cause;
+  }
+  return { ok: true, invited: { ...invited, state: "invited" } };
+}
+
+/**
+ * An invite that can still be used, with what it is to: the calendar, and
+ * the event it holds. Null for one that cannot.
+ *
+ * An invite is only as good as the event behind it. The calendar has to be a
+ * one-off event's and still there, whoever asked has to own it still, and it
+ * has to hold an event that has not been called off. So cancelling or
+ * deleting the event withdraws every invite to it at once, with nothing to
+ * tidy: the records stay where they are and stop meaning anything.
+ */
+async function standing(
+  table: string,
+  invite: PendingInviteItem,
+  db: DynamoDBDocumentClient,
+): Promise<{ readonly calendar: CalendarItem; readonly asker: MembershipItem; readonly event: EventItem } | null> {
+  if (!isOneOffCalendarId(invite.calendarId)) return null;
+  const pk = calendarPk(invite.calendarId);
+  const [calendar, asker, events] = await Promise.all([
+    read<CalendarItem>(table, pk, SK.meta(), db),
+    read<MembershipItem>(table, pk, SK.member(invite.invitedBy), db),
+    db.send(
+      new QueryCommand({
+        TableName: table,
+        KeyConditionExpression: "PK = :pk AND begins_with(SK, :prefix)",
+        ExpressionAttributeValues: { ":pk": pk, ":prefix": SK_PREFIX.event },
+        ConsistentRead: true,
+        // The app puts one event in such a calendar. A few, so that one its
+        // maker cancelled and replaced does not hide the one that stands.
+        Limit: 10,
+      }),
+    ),
+  ]);
+  if (calendar === undefined || calendar.status !== "active") return null;
+  if (asker === undefined || !isOwner(asker)) return null;
+  const event = ((events.Items ?? []) as EventItem[]).find((e) => e.status === "active");
+  if (event === undefined) return null;
+  return { calendar, asker, event };
+}
+
+/**
+ * What somebody asked to a one-off event is told before they answer.
+ *
+ * More than a link's preview gives, and deliberately: this person was chosen
+ * by name, so they are shown what they are being asked to. Still not who else
+ * is coming, which is for people who are.
+ */
+export interface WaitingInvite {
+  readonly calendarId: CalendarId;
+  readonly eventId: EventId;
+  readonly title: string;
+  readonly time: EventTime;
+  readonly locationName?: string;
+  /** Empty when they have never given a name. */
+  readonly invitedByName: string;
+  readonly invitedAt: Instant;
+}
+
+/** The caller's own invites that can still be used, soonest event first. */
+export async function waitingInvites(
+  table: string,
+  actor: UserId,
+  db: DynamoDBDocumentClient = client(),
+): Promise<WaitingInvite[]> {
+  const mine: PendingInviteItem[] = [];
+  let cursor: Record<string, unknown> | undefined;
+  do {
+    const page = await db.send(
+      new QueryCommand({
+        TableName: table,
+        KeyConditionExpression: "PK = :pk AND begins_with(SK, :prefix)",
+        ExpressionAttributeValues: {
+          ":pk": userPk(actor),
+          ":prefix": SK_PREFIX.pendingInviteForUser,
+        },
+        ...(cursor === undefined ? {} : { ExclusiveStartKey: cursor }),
+      }),
+    );
+    mine.push(...((page.Items ?? []) as PendingInviteItem[]));
+    cursor = page.LastEvaluatedKey;
+  } while (cursor !== undefined);
+
+  const out: WaitingInvite[] = [];
+  for (const invite of mine) {
+    const found = await standing(table, invite, db);
+    if (found === null) continue;
+    const { asker, event } = found;
+    out.push({
+      calendarId: invite.calendarId,
+      eventId: event.eventId,
+      title: event.title,
+      time: event.time,
+      ...(event.location?.name === undefined ? {} : { locationName: event.location.name }),
+      invitedByName: asker.displayName,
+      invitedAt: invite.invitedAt,
+    });
+  }
+  return out.sort((a, b) => (a.time.startUtc < b.time.startUtc ? -1 : 1));
+}
+
+export type AcceptResult =
+  | {
+      readonly ok: true;
+      readonly outcome: "joined" | "already";
+      readonly calendar: CalendarItem;
+      readonly membership: MembershipItem;
+    }
+  | Fail<404>;
+
+/**
+ * Say yes to an invite by name.
+ *
+ * The caller names the calendar and nothing else. What lets them in is the
+ * invite in their own partition, which only that event's maker could have
+ * put there, so a calendar id seen or guessed opens nothing: with no invite,
+ * the answer is the same 404 as for an id that never existed.
+ *
+ * `joinNeedsApproval` is not asked. Approval is an owner deciding about a
+ * person a link brought; here the owner named the person, which is that
+ * decision already made. That includes somebody removed before: removing a
+ * person deletes any invite still waiting for them (removeMember), so the
+ * only invite such a person can hold is one made after they were removed.
+ *
+ * The membership first and the invite's removal second, as for a request:
+ * stopping between the two leaves an invite beside a member, and saying yes
+ * again finds them in and tidies it.
+ */
+export async function acceptInvite(
+  table: string,
+  calendarId: CalendarId,
+  actor: UserId,
+  claimedName: string,
+  now: Instant,
+  db: DynamoDBDocumentClient = client(),
+): Promise<AcceptResult> {
+  if (!isOneOffCalendarId(calendarId)) return GONE;
+  const pk = calendarPk(calendarId);
+  const key = { PK: userPk(actor), SK: SK.pendingInviteForUser(calendarId) };
+
+  const [invite, prior, profile] = await Promise.all([
+    read<PendingInviteItem>(table, key.PK, key.SK, db),
+    read<MembershipItem>(table, pk, SK.member(actor), db),
+    read<UserProfileItem>(table, userPk(actor), SK.profile(), db),
+  ]);
+  const tidy = (): Promise<unknown> => db.send(new DeleteCommand({ TableName: table, Key: key }));
+
+  if (prior !== undefined && isActiveMember(prior)) {
+    const calendar = await read<CalendarItem>(table, pk, SK.meta(), db);
+    if (calendar === undefined || calendar.status !== "active") return GONE;
+    if (invite !== undefined) await tidy();
+    return { ok: true, outcome: "already", calendar, membership: prior };
+  }
+  if (invite === undefined) return GONE;
+  const found = await standing(table, invite, db);
+  if (found === null) return GONE;
+
+  const chosen = typeof profile?.displayName === "string" ? profile.displayName.trim() : "";
+  const membership = await admit(
+    table,
+    calendarId,
+    actor,
+    chosen === "" ? claimedName : chosen,
+    { invitedBy: invite.invitedBy },
+    now,
+    db,
+  );
+  if (membership === null) return GONE;
+  await tidy();
+  return { ok: true, outcome: "joined", calendar: found.calendar, membership };
+}
+
+/**
+ * Say no. The invite goes and nothing else changes; nothing to decline is
+ * success. It touches the caller's own partition and no other, so there is
+ * nothing here for anybody to probe.
+ */
+export async function declineInvite(
+  table: string,
+  calendarId: CalendarId,
+  actor: UserId,
+  db: DynamoDBDocumentClient = client(),
+): Promise<{ readonly ok: true }> {
+  await db.send(
+    new DeleteCommand({
+      TableName: table,
+      Key: { PK: userPk(actor), SK: SK.pendingInviteForUser(calendarId) },
+    }),
+  );
+  return { ok: true };
 }
 
 // --- answering somebody at the door -------------------------------------------
