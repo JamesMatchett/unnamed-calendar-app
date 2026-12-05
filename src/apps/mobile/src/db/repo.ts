@@ -23,7 +23,9 @@ import type { SchedulingMode, SlotResponse } from "@calder/core";
 import {
   DEFAULT_NOTIFY_PREFS,
   DEFAULT_SYNC_PREFS,
+  NO_EXTRA_TICKETS,
   SERIES_DEFAULT,
+  cleanExtraTickets,
   normaliseHandle,
   classifyPresence,
   isActionable,
@@ -106,6 +108,9 @@ export interface RsvpRow {
   user_id: string;
   status: RsvpStatus;
   ticket_status: TicketStatus | null;
+  /** JSON array of user ids, or null. Read through `ticketsForOf`. */
+  tickets_for: string | null;
+  spare_tickets: number;
   effective_from: string | null;
 }
 
@@ -202,10 +207,29 @@ export function listRsvpsForCalendar(calendarId: string): RsvpRow[] {
   );
 }
 
+/**
+ * Who a row's extra tickets are for. Anything that does not parse is nobody:
+ * a column this app wrote itself should never be malformed, and if it ever is,
+ * an event screen that will not open is a worse answer than a missing name.
+ */
+function ticketsForOf(r: RsvpRow): string[] {
+  if (r.tickets_for === null) return [];
+  try {
+    const parsed: unknown = JSON.parse(r.tickets_for);
+    return Array.isArray(parsed)
+      ? parsed.filter((id): id is string => typeof id === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
 const toAnswer = (r: RsvpRow): RsvpAnswer => ({
   occurrence: r.occurrence,
   status: r.status,
   ...(r.ticket_status === null ? {} : { ticketStatus: r.ticket_status }),
+  ...(r.tickets_for === null ? {} : { ticketsFor: ticketsForOf(r) }),
+  ...(r.spare_tickets > 0 ? { spareTickets: r.spare_tickets } : {}),
   ...(r.effective_from === null ? {} : { effectiveFrom: r.effective_from }),
 });
 
@@ -236,10 +260,23 @@ export function tallyForEvent(
   occurrence: string,
   members: readonly MemberRow[],
 ) {
-  const resolved = members.map((m) =>
-    resolveForUser(rows, eventId, occurrence, m.user_id),
-  );
-  return tallyRsvps(resolved, members.length);
+  return tallyRsvps(answersForEvent(rows, eventId, occurrence, members), members.length);
+}
+
+/**
+ * Every member's answer with whose it is, which is what the ticket rules need:
+ * a ticket one member is holding for another can only find its owner by id.
+ */
+export function answersForEvent(
+  rows: readonly RsvpRow[],
+  eventId: string,
+  occurrence: string,
+  members: readonly MemberRow[],
+) {
+  return members.map((m) => ({
+    userId: m.user_id,
+    ...resolveForUser(rows, eventId, occurrence, m.user_id),
+  }));
 }
 
 /**
@@ -1282,6 +1319,75 @@ export function setMyTicketStatus(
         calendarId,
         `/v1/calendars/${calendarId}/events/${eventId}/rsvp/ticket`,
         JSON.stringify({ occurrence, ticketStatus: ticket }),
+        now,
+      ],
+    );
+  });
+
+  notifyChanged();
+}
+
+/**
+ * Every ticket I am holding for this event: my own, the ones with a friend's
+ * name on, and the spares.
+ *
+ * One write for all three, because they are one statement ("I bought three,
+ * one is mine, one is Luke's") and the server replaces the extras whole. The
+ * plain tap above deliberately sends only `ticketStatus`, which leaves the
+ * extras exactly as they were on the server and here.
+ *
+ * `extra` goes through the same cleaning the server applies, so what is stored
+ * locally while offline is what will come back once it has synced.
+ */
+export function setMyTickets(
+  calendarId: string,
+  eventId: string,
+  occurrence: string,
+  ticket: TicketStatus | null,
+  extra: { ticketsFor: readonly string[]; spareTickets: number },
+): void {
+  const db = getDb();
+  const now = new Date().toISOString();
+  const members = new Set(listMembers(calendarId).map((m) => m.user_id));
+  const cleaned =
+    cleanExtraTickets(extra, CURRENT_USER_ID, (id) => members.has(id)) ?? NO_EXTRA_TICKETS;
+  const ticketsFor =
+    cleaned.ticketsFor.length > 0 ? JSON.stringify(cleaned.ticketsFor) : null;
+
+  db.withTransactionSync(() => {
+    db.runSync(
+      `INSERT INTO rsvps (event_id, occurrence, user_id, calendar_id, status, responded_at, ticket_status, tickets_for, spare_tickets, sync_state)
+       VALUES (?,?,?,?, 'going', ?, ?, ?, ?, 'pending')
+       ON CONFLICT (event_id, occurrence, user_id)
+       DO UPDATE SET ticket_status = excluded.ticket_status,
+                     tickets_for = excluded.tickets_for,
+                     spare_tickets = excluded.spare_tickets,
+                     sync_state = 'pending'`,
+      [
+        eventId,
+        occurrence,
+        CURRENT_USER_ID,
+        calendarId,
+        now,
+        ticket,
+        ticketsFor,
+        cleaned.spareTickets,
+      ],
+    );
+
+    db.runSync(
+      `INSERT INTO mutation_queue (mutation_id, calendar_id, method, path, body, queued_at)
+       VALUES (?,?, 'PUT', ?, ?, ?)`,
+      [
+        `ticket:${eventId}:${occurrence}:${CURRENT_USER_ID}:${now}`,
+        calendarId,
+        `/v1/calendars/${calendarId}/events/${eventId}/rsvp/ticket`,
+        JSON.stringify({
+          occurrence,
+          ticketStatus: ticket,
+          ticketsFor: cleaned.ticketsFor,
+          spareTickets: cleaned.spareTickets,
+        }),
         now,
       ],
     );

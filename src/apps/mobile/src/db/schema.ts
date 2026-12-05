@@ -103,6 +103,11 @@ CREATE TABLE IF NOT EXISTS rsvps (
   -- 'have' | 'looking' | 'none'. NULL means they have not said, which is not the
   -- same as having decided they have not got one.
   ticket_status  TEXT,
+  -- Tickets held beyond their own. tickets_for is a JSON array of the user ids
+  -- each is for, NULL when there are none; spare_tickets are for nobody yet.
+  -- Their own ticket is ticket_status and is never counted here as well.
+  tickets_for    TEXT,
+  spare_tickets  INTEGER NOT NULL DEFAULT 0,
   effective_from TEXT,
   sync_state     TEXT NOT NULL DEFAULT 'synced',
   PRIMARY KEY (event_id, occurrence, user_id),

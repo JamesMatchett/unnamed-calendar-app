@@ -15,6 +15,7 @@ export * from "./entities.js";
 export * from "./pictures.js";
 export * from "./membership.js";
 export * from "./rsvp.js";
+export * from "./tickets.js";
 export * from "./notifications.js";
 export * from "./layout.js";
 export * from "./presence.js";

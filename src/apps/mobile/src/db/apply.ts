@@ -192,13 +192,15 @@ export function applyEvent(db: SQLite.SQLiteDatabase, item: EventItem, force = f
 export function applyRsvp(db: SQLite.SQLiteDatabase, item: RsvpItem): void {
   db.runSync(
     `INSERT INTO rsvps (event_id, occurrence, user_id, calendar_id, status, responded_at,
-       ticket_status, effective_from, sync_state)
-     VALUES (?,?,?,?,?,?,?,?,'synced')
+       ticket_status, tickets_for, spare_tickets, effective_from, sync_state)
+     VALUES (?,?,?,?,?,?,?,?,?,?,'synced')
      ON CONFLICT (event_id, occurrence, user_id) DO UPDATE SET
        calendar_id = excluded.calendar_id,
        status = excluded.status,
        responded_at = excluded.responded_at,
        ticket_status = excluded.ticket_status,
+       tickets_for = excluded.tickets_for,
+       spare_tickets = excluded.spare_tickets,
        effective_from = excluded.effective_from,
        sync_state = 'synced'`,
     [
@@ -209,6 +211,10 @@ export function applyRsvp(db: SQLite.SQLiteDatabase, item: RsvpItem): void {
       item.status,
       item.respondedAt,
       item.ticketStatus ?? null,
+      // Absent on an answer written by a server that has not heard of them,
+      // and on everybody who holds nothing extra, which is nearly everybody.
+      item.ticketsFor && item.ticketsFor.length > 0 ? JSON.stringify(item.ticketsFor) : null,
+      item.spareTickets ?? 0,
       item.effectiveFrom ?? null,
     ],
   );
