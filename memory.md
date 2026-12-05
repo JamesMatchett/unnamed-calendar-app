@@ -154,9 +154,12 @@ Do these in order. The first one may be urgent for a different reason: data.
       then App Store Connect will not create an app. The App ID shows in Apple's lists as
       "Calandder Sign In", which is only its description. A second App ID,
       `com.calandder.signin`, is registered on the account and unused by this repo.
-- [ ] **Signing.** (You) No certificate, no provisioning profile and no archive on this
-      Mac. The first `eas build` makes them after an Apple login with 2FA (team
-      `K9S677LMQS`). Decline the push key: nothing sends remote push.
+- [x] **Signing.** Done 5 December by the first `eas build`: a distribution certificate
+      and an App Store provisioning profile for team `K9S677LMQS`, both expiring 5 December
+      2027, made on the Mac and stored with Expo. A push notifications key was created and
+      stored too, though nothing sends remote push; it can be revoked under Keys on the
+      Apple Developer site. The capability sync left Sign in with Apple on. See the T4 item
+      on moving the build off EAS.
 - [ ] **Run a Release build once before uploading.** Half done. 5 December: a Release
       build of `18770dc` ran on the iPhone 17 Pro simulator with no Metro. It opened on the
       agenda, the profile and settings screens drew, Settings showed Server `dev`, and
@@ -318,6 +321,22 @@ Anything marked "first binary" is a native change and cannot be added by an upda
 Needed for external TestFlight testers, Beta App Review or the store.
 
 - [ ] **Decide where real people's data lives.** (You) Dev is the only environment.
+- [ ] **Move the build off EAS and into GitHub Actions.** Asked for by the owner on
+      5 December: EAS is not trusted. The first TestFlight build went through it, so today
+      Expo receives the whole project on every build and holds the distribution
+      certificate, the provisioning profile and a push key. Does not block the first
+      testers. A sketch, none of it tried: a `workflow_dispatch` workflow on a macOS runner
+      that runs `npm ci`, `npx expo prebuild -p ios`, `pod install` (needs
+      `LANG=en_US.UTF-8`), then `xcodebuild archive` and an export that uploads to App
+      Store Connect, with `CALDER_ENV=dev` set in the workflow. Signing by an App Store
+      Connect API key held in a GitHub Environment with a required reviewer, the way prod
+      Terraform is gated, because the repo is public and its logs are too. The build
+      number then needs its own source (`appVersionSource: remote` is EAS's). Afterwards,
+      so nothing is left behind: revoke the EAS-made certificate and the push key at
+      Apple, remove what Expo stores for the project and the project itself on expo.dev,
+      delete `eas.json` and `owner` and `extra.eas` from `app.json`, and
+      `npx eas-cli logout`. Until then, an `.easignore` would stop uploads carrying the
+      untracked `.claude` folder (the first upload was 500 MB; that cause is a guess).
 - [ ] **Privacy notice**, on the site and linked in the app; App Store Connect needs the
       URL. The App Privacy questionnaire has no recorded answers. (You)
 - [ ] **Server-side account deletion** does not exist for any of the seven places a person
