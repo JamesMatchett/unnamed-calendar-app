@@ -121,7 +121,7 @@ export default function CalendarSettingsScreen() {
         contentContainerStyle={{ padding: space.lg, gap: space.xl }}
         keyboardShouldPersistTaps="handled"
       >
-        {calendar.collect_availability === 1 ? (
+        {calendar.collect_availability === 1 && !ownPlans ? (
           <YourTrip
             calendarId={calendarId}
             tz={calendar.default_tz}
@@ -136,6 +136,7 @@ export default function CalendarSettingsScreen() {
             calendarId={calendarId}
             calendar={calendar}
             members={members}
+            ownPlans={ownPlans}
           />
         ) : (
           <Muted>
@@ -444,10 +445,13 @@ function OwnerControls({
   calendarId,
   calendar,
   members,
+  ownPlans,
 }: {
   calendarId: string;
   calendar: NonNullable<ReturnType<typeof getCalendar>>;
   members: ReturnType<typeof listMembers>;
+  /** Your own plans: nobody else is ever in it, so most of this does not apply. */
+  ownPlans: boolean;
 }) {
   const t = useTheme();
   const router = useRouter();
@@ -640,6 +644,21 @@ function OwnerControls({
         />
       ) : null}
 
+      {/* Your own plans is its own kind of calendar. Nobody is invited to it,
+          so there is no way in to set, nobody to ask about arriving, and no
+          list of people: it stops at whether it is private. */}
+      {ownPlans ? (
+        <View style={{ gap: space.sm }}>
+          <Text style={{ ...type.label, color: t.color.textMuted }}>Privacy</Text>
+          <ToggleRow
+            label="Keep this private"
+            hint="Your own plans are yours alone. Nobody can be invited to them."
+            value={calendar.is_private === 1}
+            onChange={(v) => updateCalendar(calendarId, { isPrivate: v })}
+          />
+        </View>
+      ) : (
+      <>
       <View style={{ gap: space.sm }}>
         <Text style={{ ...type.label, color: t.color.textMuted }}>Who can get in</Text>
         <ToggleRow
@@ -859,6 +878,8 @@ function OwnerControls({
           you.
         </Muted>
       </View>
+      </>
+      )}
     </>
   );
 }

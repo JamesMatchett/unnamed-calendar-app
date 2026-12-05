@@ -17,6 +17,7 @@ import {
   listRsvpsForCalendar,
   presenceForDay,
 } from "@/db/repo";
+import { OWN_PLANS_ID } from "@/db/seed";
 import { dayKey, formatDayHeading } from "@/lib/format";
 import { useQuery } from "@/lib/useQuery";
 import { space, type, useTheme } from "@/theme";
@@ -64,7 +65,9 @@ export default function DayScreen() {
   const presence = useQuery(`presence:${calendarId}:${date}`, () =>
     presenceForDay(calendarId, bounds.dayStart, bounds.dayEnd),
   );
-  const showPresence = calendar?.collect_availability === 1;
+  // Never on your own plans, whatever the row says: nobody else is in it.
+  const showPresence =
+    calendar?.collect_availability === 1 && calendarId !== OWN_PLANS_ID;
 
   if (onThisDay.length === 0 && !showPresence) {
     return (

@@ -1788,6 +1788,7 @@ assumption, and an amendment from a mistake.
 | 45 | Uploaded pictures are private: one bucket with no public path, a presigned POST to send, and a five-minute link signed only for members of the calendar. Replaces the public `/media/*` path. Compression is on the phone, not in a Lambda | §3.4 |
 | 46 | Tickets held for other people ride on the holder's RSVP item as `ticketsFor` and `spareTickets`; their own stays `ticketStatus`. A ticket held for a member counts as that member's; one for somebody outside the calendar is a spare | §4.3 |
 | 47 | An event's photo is an uploaded picture like a cover: set as `imageKey` by whoever may edit the event, read by every member of its calendar. The profile picture is not, because it belongs to an account and not a calendar, so who may see it is a separate decision | §3.4 |
+| 48 | A person's own plans is its own kind of calendar, told by its id (`OWN{userId}`) and by nothing stored: nobody is invited to it, it never collects arrivals, and it cannot be deleted. The server enforces what it can see (`collectAvailability` and `allowMemberInvites` stay false; a join route must refuse it); once signed in, every install of an account treats the derived calendar as its own plans | §4.3, §7 |
 
 ---
 

@@ -12,6 +12,7 @@ import {
   rotateInviteLink,
 } from "@/db/repo";
 import { SITE } from "@/config";
+import { OWN_PLANS_ID } from "@/db/seed";
 import { shareLink } from "@/lib/share";
 import { useQuery } from "@/lib/useQuery";
 import { radius, space, type, useTheme } from "@/theme";
@@ -41,6 +42,18 @@ export default function InviteScreen() {
 
   if (!calendar || !me) {
     return <EmptyState title="Not found" body="This calendar is no longer available." />;
+  }
+
+  // Nothing in the app leads here for your own plans. A link somebody typed
+  // or an old screen left open still could, and a code drawn for it would
+  // invite people into the one calendar that is nobody else's.
+  if (calendarId === OWN_PLANS_ID) {
+    return (
+      <EmptyState
+        title="This one is just yours"
+        body="Nobody can be invited to your own plans. To plan with other people, make a calendar and invite them to that."
+      />
+    );
   }
 
   const mayInvite =

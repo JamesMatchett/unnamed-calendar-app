@@ -127,6 +127,33 @@ test("an own-plans calendar can only be made by the account it is derived from",
   assert.equal((await accessTo(TABLE, mine, JAMES, db)).ok, true);
 });
 
+test("an own-plans calendar never asks for arrivals or lets members invite", async () => {
+  const mine = ownPlansCalendarId(JAMES);
+
+  // NEW asks for arrivals. On this id the answer is no, from the start.
+  const made = await createCalendar(TABLE, mine, JAMES, "James", NEW, NOW, db);
+  assert.equal(made.calendar.collectAvailability, false);
+  assert.equal(made.calendar.allowMemberInvites, false);
+
+  // Builds 1 to 4 show both switches on it. The two are dropped and the rest
+  // of the edit stands, so the phone is handed the calendar with both off.
+  const edited = await editCalendar(
+    TABLE, mine, JAMES,
+    { name: "Just me", collectAvailability: true, allowMemberInvites: true, version: 1 },
+    NOW, db,
+  );
+  assert.equal(edited.ok, true);
+  assert.equal(edited.calendar.name, "Just me");
+  assert.equal(edited.calendar.collectAvailability, false);
+  assert.equal(edited.calendar.allowMemberInvites, false);
+
+  // Any other calendar keeps both, as before.
+  await createCalendar(TABLE, TRIP, JAMES, "James", NEW, NOW, db);
+  const trip = await editCalendar(TABLE, TRIP, JAMES, { allowMemberInvites: true, version: 1 }, NOW, db);
+  assert.equal(trip.calendar.collectAvailability, true);
+  assert.equal(trip.calendar.allowMemberInvites, true);
+});
+
 test("making a calendar public again reaches the server", async () => {
   await createCalendar(TABLE, TRIP, JAMES, "James", NEW, NOW, db);
   const edited = await editCalendar(TABLE, TRIP, JAMES, { isPrivate: false, version: 1 }, NOW, db);

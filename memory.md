@@ -251,13 +251,14 @@ Found on the first phone run, 5 December:
       because iOS keeps the sign-in when an app is deleted and a sync can come before
       anybody signs in. The server now keeps the private flag, takes a change to it,
       and refuses to delete an own-plans calendar. An install
-      whose create went out under a minted id keeps that id, so the owner's account will
-      get one more on its next fresh install. Dev holds four un-flagged ones for the
-      owner as of 5 December (build 1 was reinstalled twice more that morning; a fifth,
-      unused, was deleted). One is the simulator's current and one is probably the
-      phone's; delete the rest by hand once a fresh install of build 3 has made the
-      derived one. The owner reinstalled build 3 and did not say whether a second "My own
-      plans" appeared.
+      whose create went out under a minted id kept that id at first; it now moves over
+      to the derived one (see "My own plans is its own kind of calendar" below). By the
+      evening of 5 December no new one had been made since the fix, despite several
+      fresh installs. The owner still saw two, on the simulator: the derived one and one
+      empty leftover that build 1 made at 10:55 that morning (`01M92XFQ…`), which every
+      fresh install pulls down beside it. That is from the simulator's copy of dev, not
+      from dev itself. Delete the leftover from a phone, where it shows a delete button
+      and the real one does not, or by hand with the owner's yes.
 - [x] **Anybody could become an owner of a calendar by repeating its create.** Found
       while fixing the one above. `PUT /v1/calendars/{id}` wrote an owner's membership for
       whoever asked. Only the person who made the calendar may repeat it now, and an
@@ -338,6 +339,22 @@ Found on the first phone run, 5 December:
       merges, and no calendar on dev has a second member to hold a ticket for (T1). Once
       merged, set a spare on a real calendar, close and reopen the app, and check it is
       still there. The phone needs a new build.
+- [ ] **"My own plans" is its own kind of calendar.** Asked for by the owner on
+      5 December: nobody can be invited to it and it never asks when people arrive or
+      leave. Which calendar it is comes from its id (`isOwnPlansCalendarId` in core), so
+      nothing new is stored (decision 48). The server keeps arrivals and member invites
+      off for it, on a create and on an edit, and drops them from an edit without
+      refusing it, because builds 1 to 4 show both switches. On the phone its settings
+      stop at the cover, the name and "Keep this private"; its screen has no people
+      card and no "Invite people"; the invite screen says it is just yours; and arrivals
+      are never drawn on it. An install whose own plans went out under a minted id now
+      moves over to the derived one at its next signed-in sync, so the phone and the
+      server agree which calendar this is, and the old one stays as an ordinary calendar
+      to keep or delete. That also repairs a phone whose own plans had been deleted,
+      which is the state the simulator was in. Checked: the server by tests, and the
+      move by running the phone's own code against copies of the simulator's database
+      in three states. Not seen on a phone. The server has no route that lets a second
+      person into any calendar yet; when it gets one, it must refuse this kind.
 
 Wrong or lost data:
 
