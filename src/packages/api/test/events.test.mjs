@@ -327,6 +327,136 @@ test("a ticket with no answer yet means going", async () => {
   assert.equal(result.rsvp.ticketStatus, "looking");
 });
 
+test("three tickets: one mine, one for a member, one spare", async () => {
+  await createEvent(TABLE, TRIP, DINNER, JAMES, NEW_EVENT, NOW, db);
+  await addMember(LUKE, "Luke");
+  const result = await setTicket(
+    TABLE, TRIP, DINNER, JAMES,
+    { occurrence: "-", ticketStatus: "have", ticketsFor: [LUKE], spareTickets: 1 },
+    NOW, db,
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.rsvp.ticketStatus, "have");
+  assert.deepEqual(result.rsvp.ticketsFor, [LUKE]);
+  assert.equal(result.rsvp.spareTickets, 1);
+
+  // Stored, not only returned: it is the item the change feed carries to
+  // every other member and to this phone after a reinstall.
+  const { GetCommand } = await import("@aws-sdk/lib-dynamodb");
+  const got = await db.send(
+    new GetCommand({ TableName: TABLE, Key: { PK: calendarPk(TRIP), SK: SK.rsvp(DINNER, "-", JAMES) } }),
+  );
+  assert.deepEqual(got.Item.ticketsFor, [LUKE]);
+  assert.equal(got.Item.spareTickets, 1);
+});
+
+test("an older build's tap, and a change of answer, leave the extra tickets alone", async () => {
+  await createEvent(TABLE, TRIP, DINNER, JAMES, NEW_EVENT, NOW, db);
+  await addMember(LUKE, "Luke");
+  await setTicket(
+    TABLE, TRIP, DINNER, JAMES,
+    { occurrence: "-", ticketStatus: "have", ticketsFor: [LUKE], spareTickets: 2 },
+    NOW, db,
+  );
+
+  // Build 3 sends exactly this. It has never heard of spares, so it cannot be
+  // saying anything about them.
+  const tapped = await setTicket(TABLE, TRIP, DINNER, JAMES, { occurrence: "-", ticketStatus: null }, NOW, db);
+  assert.equal("ticketStatus" in tapped.rsvp, false);
+  assert.deepEqual(tapped.rsvp.ticketsFor, [LUKE]);
+  assert.equal(tapped.rsvp.spareTickets, 2);
+
+  const answered = await putRsvp(TABLE, TRIP, DINNER, JAMES, { occurrence: "-", status: "not_going" }, LATER, db);
+  assert.deepEqual(answered.rsvp.ticketsFor, [LUKE], "not coming is not giving the tickets back");
+  assert.equal(answered.rsvp.spareTickets, 2);
+});
+
+test("handing the extras back stores nothing, not an empty list", async () => {
+  await createEvent(TABLE, TRIP, DINNER, JAMES, NEW_EVENT, NOW, db);
+  await addMember(LUKE, "Luke");
+  await setTicket(
+    TABLE, TRIP, DINNER, JAMES,
+    { occurrence: "-", ticketStatus: "have", ticketsFor: [LUKE], spareTickets: 2 },
+    NOW, db,
+  );
+  const result = await setTicket(
+    TABLE, TRIP, DINNER, JAMES,
+    { occurrence: "-", ticketStatus: "have", ticketsFor: [], spareTickets: 0 },
+    NOW, db,
+  );
+  assert.equal(result.rsvp.ticketStatus, "have");
+  assert.equal("ticketsFor" in result.rsvp, false);
+  assert.equal("spareTickets" in result.rsvp, false);
+});
+
+test("a ticket for somebody outside the calendar is kept as a spare", async () => {
+  await createEvent(TABLE, TRIP, DINNER, JAMES, NEW_EVENT, NOW, db);
+  await addMember(LUKE, "Luke");
+  // Priya was never added; and a ticket for yourself is not an extra.
+  const result = await setTicket(
+    TABLE, TRIP, DINNER, JAMES,
+    { occurrence: "-", ticketStatus: "have", ticketsFor: [LUKE, PRIYA, JAMES] },
+    NOW, db,
+  );
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.rsvp.ticketsFor, [LUKE]);
+  assert.equal(result.rsvp.spareTickets, 1);
+});
+
+test("somebody who has left the calendar cannot be handed a ticket", async () => {
+  await createEvent(TABLE, TRIP, DINNER, JAMES, NEW_EVENT, NOW, db);
+  await addMember(LUKE, "Luke");
+  const { UpdateCommand } = await import("@aws-sdk/lib-dynamodb");
+  await db.send(
+    new UpdateCommand({
+      TableName: TABLE,
+      Key: { PK: calendarPk(TRIP), SK: SK.member(LUKE) },
+      UpdateExpression: "SET #s = :left",
+      ExpressionAttributeNames: { "#s": "status" },
+      ExpressionAttributeValues: { ":left": "left" },
+    }),
+  );
+  const result = await setTicket(
+    TABLE, TRIP, DINNER, JAMES,
+    { occurrence: "-", ticketStatus: "have", ticketsFor: [LUKE] },
+    NOW, db,
+  );
+  assert.equal("ticketsFor" in result.rsvp, false);
+  assert.equal(result.rsvp.spareTickets, 1);
+});
+
+test("tickets held only for other people need no ticket of your own", async () => {
+  await createEvent(TABLE, TRIP, DINNER, JAMES, NEW_EVENT, NOW, db);
+  await addMember(LUKE, "Luke");
+  const result = await setTicket(
+    TABLE, TRIP, DINNER, JAMES,
+    { occurrence: "-", ticketStatus: null, ticketsFor: [LUKE] },
+    NOW, db,
+  );
+  assert.equal(result.ok, true);
+  assert.equal("ticketStatus" in result.rsvp, false);
+  assert.deepEqual(result.rsvp.ticketsFor, [LUKE]);
+});
+
+test("extra tickets of the wrong shape, or too many, are a 400", async () => {
+  await createEvent(TABLE, TRIP, DINNER, JAMES, NEW_EVENT, NOW, db);
+  for (const bad of [
+    { ticketsFor: LUKE },
+    { ticketsFor: [7] },
+    { spareTickets: -1 },
+    { spareTickets: 1.5 },
+    { spareTickets: 21 },
+  ]) {
+    const result = await setTicket(
+      TABLE, TRIP, DINNER, JAMES,
+      { occurrence: "-", ticketStatus: "have", ...bad },
+      NOW, db,
+    );
+    assert.equal(result.ok, false, JSON.stringify(bad));
+    assert.equal(result.status, 400);
+  }
+});
+
 test("withdrawing an answer removes it, and twice is fine", async () => {
   await createEvent(TABLE, TRIP, DINNER, JAMES, NEW_EVENT, NOW, db);
   await putRsvp(TABLE, TRIP, DINNER, JAMES, { occurrence: "-", status: "going" }, NOW, db);
@@ -525,6 +655,16 @@ test("the router reaches every new handler and spells its refusals the same way"
       request("PUT /v1/calendars/{calendarId}/events/{eventId}/rsvp/ticket", ids, { occurrence: "-", ticketStatus: "have" }),
     );
     assert.equal(parse(ticket).rsvp.ticketStatus, "have");
+
+    // The whole body reaches the handler: the route does not pick fields.
+    const several = await route(
+      request("PUT /v1/calendars/{calendarId}/events/{eventId}/rsvp/ticket", ids, {
+        occurrence: "-",
+        ticketStatus: "have",
+        spareTickets: 2,
+      }),
+    );
+    assert.equal(parse(several).rsvp.spareTickets, 2);
 
     const cleared = await route(
       request("DELETE /v1/calendars/{calendarId}/events/{eventId}/rsvp", ids, { occurrence: "-" }),

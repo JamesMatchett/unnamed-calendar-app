@@ -623,7 +623,9 @@ another flag bolted onto joining.
 ```
 status: going | maybe | not_going
 respondedAt
-hasTicket: bool?                             # only meaningful when ticketsRequired
+ticketStatus: have | looking | none          # only meaningful when ticketsRequired
+ticketsFor: [uid]?                           # tickets held for other members
+spareTickets: number?                        # tickets held for nobody yet
 ```
 
 `{occ}` is the occurrence's original start instant — RFC 5545's `RECURRENCE-ID` — so that
@@ -635,7 +637,7 @@ simply the degenerate case — one series, no occurrences to override — so eve
 system keeps one key shape:
 
 ```
-status, respondedAt, hasTicket?
+status, respondedAt, ticketStatus?, ticketsFor?, spareTickets?
 effectiveFrom?                               # series default only
 ```
 
@@ -643,9 +645,27 @@ Resolution is: per-occurrence item if present, else the series default when the 
 at or after its `effectiveFrom`, else no response. Both item types are still keyed by `uid`,
 so pattern 5 keeps its property of **never being able to conflict**.
 
-`hasTicket` rides on the RSVP item at zero extra cost — it is already one item per user per
+`ticketStatus` rides on the RSVP item at zero extra cost — it is already one item per user per
 event — and answers "has everyone actually bought their ticket yet?", which is a real
-trip-planning pain with no other natural home.
+trip-planning pain with no other natural home. It began as a yes/no `hasTicket` and became
+three states, because "looking" is the one other people can act on.
+
+**Holding more than your own ticket** (decision 46). One person usually buys for several, so
+the same item also says what they hold beyond their own: `ticketsFor`, the members each
+ticket is for, and `spareTickets`, the ones for nobody yet. Whether one of the tickets is
+their own is not stored again: it is `ticketStatus = have`. That keeps the item unable to
+contradict itself, and it means a phone that has never heard of spare tickets still sends a
+complete answer about the only thing it knows, which the server applies without touching the
+rest. `PUT …/rsvp/ticket` keeps the extras when the body does not mention them and replaces
+both when it mentions either.
+
+Being named on somebody else's ticket counts as having one, everywhere the app asks who is
+sorted: the tally, "needs a ticket", and the button on the event. It beats what the person
+last said themselves, since "looking" was true until a friend found them one. A ticket for
+somebody who is not (or is no longer) in the calendar is read as a spare, on the server when
+it is written and in `@calder/core` when it is shown, so nothing has to rewrite other
+people's answers when a member leaves. Only members can be named, so this is not the
+plus-ones of decision 22: nobody is added to the event by being given a ticket.
 
 **User profile** — `PK=USER#{uid}, SK=PROFILE`
 
@@ -1749,6 +1769,7 @@ assumption, and an amendment from a mistake.
 | 43 | A resource's existence is gated on declared intent, never on whether a credential is present; identifiers come from SSM under a `public` prefix the CI plan role may read | §3.2, §3.6 |
 | 44 | Display name and handle are account-held on the profile item; handle uniqueness is a conditional put on a `HANDLE#{handle}` claim, 409 when taken | §3.2 |
 | 45 | Uploaded pictures are private: one bucket with no public path, a presigned POST to send, and a five-minute link signed only for members of the calendar. Replaces the public `/media/*` path. Compression is on the phone, not in a Lambda | §3.4 |
+| 46 | Tickets held for other people ride on the holder's RSVP item as `ticketsFor` and `spareTickets`; their own stays `ticketStatus`. A ticket held for a member counts as that member's; one for somebody outside the calendar is a spare | §4.3 |
 
 ---
 
