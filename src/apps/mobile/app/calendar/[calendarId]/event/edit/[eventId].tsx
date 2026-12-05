@@ -373,6 +373,8 @@ export default function EditEventScreen() {
             {imageKey ? (
               <Cover
                 value={imageKey}
+                // An uploaded photo is fetched through its event (§3.4).
+                eventId={eventId}
                 height={110}
                 // A photo picked under an older build can be gone from this
                 // phone. Without this the picture drew as nothing, and it is

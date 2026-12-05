@@ -124,12 +124,29 @@ export function applyMembership(db: SQLite.SQLiteDatabase, item: MembershipItem)
  * ever with a version the server never issued.
  */
 export function applyEvent(db: SQLite.SQLiteDatabase, item: EventItem, force = false): void {
+  // The photo, by the cover's two rules (applyCalendar). What the server holds
+  // is a reference or a bundled picture's key; anything else is not a picture
+  // this phone can show.
+  const photo =
+    typeof item.imageKey === "string" && !isDeviceOnlyCover(item.imageKey) ? item.imageKey : null;
+  // And a photo picked on this phone and not yet uploaded is a local path,
+  // which is the newer answer: the server cannot know about it until the
+  // upload has happened. It is kept whatever the server says, forced or not,
+  // because the reply to this phone's own create is exactly such a put, with
+  // no photo in it. Once uploaded the row holds a reference and the server's
+  // word is taken, including "there is no photo".
+  const local = db.getFirstSync<{ image_key: string | null }>(
+    "SELECT image_key FROM events WHERE event_id = ?",
+    [item.eventId],
+  )?.image_key;
+  const awaitingUpload = typeof local === "string" && isDeviceOnlyCover(local);
+
   db.runSync(
     `INSERT INTO events (event_id, calendar_id, title, description, start_utc, end_utc,
        tz, local_wall, precision, location_name, location_address, tickets_required,
        ticket_url, allow_suggestions, status, created_by, created_at, version,
-       updated_by, updated_at, rrule, sync_state, base_version)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'synced',?)
+       updated_by, updated_at, rrule, image_key, sync_state, base_version)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'synced',?)
      ON CONFLICT (event_id) DO UPDATE SET
        calendar_id = excluded.calendar_id,
        title = excluded.title,
@@ -151,6 +168,7 @@ export function applyEvent(db: SQLite.SQLiteDatabase, item: EventItem, force = f
        updated_by = excluded.updated_by,
        updated_at = excluded.updated_at,
        rrule = excluded.rrule,
+       ${awaitingUpload ? "" : "image_key = excluded.image_key,"}
        sync_state = 'synced',
        base_version = excluded.base_version
      -- A put the feed delivers can be OLDER than an edit still waiting in the
@@ -183,6 +201,7 @@ export function applyEvent(db: SQLite.SQLiteDatabase, item: EventItem, force = f
       item.version > 1 ? item.lastUpdatedBy : null,
       item.version > 1 ? item.lastUpdatedAt : null,
       item.rrule ?? null,
+      photo,
       item.version,
       force ? 1 : 0,
     ],

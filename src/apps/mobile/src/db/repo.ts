@@ -1157,8 +1157,9 @@ export interface NewEvent {
   ticketsRequired: boolean;
   ticketUrl?: string | null;
   /**
-   * A picture for the event. A file on this phone and nowhere else: covers
-   * are uploaded (§3.4), event photos are not yet.
+   * A picture for the event. A file on this phone when it is picked; the sync
+   * uploads it once the event exists on the server and swaps this for the
+   * reference everybody else can open (§3.4).
    */
   imageKey?: string | null;
 }
@@ -1202,7 +1203,9 @@ export function createEvent(calendarId: string, input: NewEvent): string {
         `event:${eventId}`,
         calendarId,
         `/v1/calendars/${calendarId}/events/${eventId}`,
-        JSON.stringify(input),
+        // The photo is a path on this phone, which is no use to the server.
+        // It goes up after the create has landed (uploadEventPhotos).
+        JSON.stringify({ ...input, imageKey: sendableCover(input.imageKey) }),
         now,
       ],
     );
@@ -1666,6 +1669,34 @@ export function updateEvent(eventId: string, edits: EventEdits): void {
 }
 
 /**
+ * Swap an event's picked photo for the reference it was uploaded as, and
+ * queue the edit that tells the server.
+ *
+ * Only if the row still holds the path the upload was started with: the
+ * person may have picked another photo, or removed it, while this one was
+ * going. False when it did not, and the uploaded picture is then left for
+ * storage to clear away.
+ */
+export function setEventPhotoRef(eventId: string, path: string, ref: string): boolean {
+  const db = getDb();
+  const now = new Date().toISOString();
+  let swapped = false;
+
+  db.withTransactionSync(() => {
+    const done = db.runSync(
+      `UPDATE events SET image_key = ?, version = version + 1, sync_state = 'pending'
+        WHERE event_id = ? AND image_key = ?`,
+      [ref, eventId, path],
+    );
+    swapped = done.changes > 0;
+    if (swapped) queueEventWrite(db, eventId, now);
+  });
+
+  if (swapped) notifyChanged();
+  return swapped;
+}
+
+/**
  * Call it off, or bring it back.
  *
  * Cancelling is not deleting: the event stays, struck through, because people
@@ -1723,11 +1754,12 @@ function queueEventWrite(db: ReturnType<typeof getDb>, eventId: string, now: str
     ticket_url: string | null;
     allow_suggestions: number;
     status: string;
+    image_key: string | null;
     base_version: number;
   }>(
     `SELECT calendar_id, title, description, start_utc, end_utc, tz, local_wall, precision,
             location_name, location_address, tickets_required, ticket_url, allow_suggestions,
-            status, base_version
+            status, image_key, base_version
        FROM events WHERE event_id = ?`,
     [eventId],
   );
@@ -1747,6 +1779,11 @@ function queueEventWrite(db: ReturnType<typeof getDb>, eventId: string, now: str
     ticketUrl: row.ticket_url,
     allowSuggestions: row.allow_suggestions === 1,
     status: row.status,
+    // A reference, a bundled picture's key, or null for "no photo". A photo
+    // still waiting to upload is a path and is left out altogether, which the
+    // server reads as "the photo has not changed": the edit must not remove
+    // the photo everybody else still sees while the new one is on its way.
+    imageKey: sendableCover(row.image_key),
   };
 
   const creating = db.getFirstSync<{ n: number }>(

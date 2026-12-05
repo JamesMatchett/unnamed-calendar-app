@@ -9,16 +9,22 @@ import type {
 
 import { Alert } from "react-native";
 
-import { isDeviceOnlyCover } from "@calder/core";
+import { isDeviceOnlyCover, looksLikePictureRef } from "@calder/core";
 
 import { call, profile, type ApiFailure, type Method } from "@/lib/api";
 import { getIdToken, uidFromToken } from "@/lib/auth";
-import { pickedFile, uploadCover } from "@/lib/pictures";
+import { pickedFile, uploadCover, uploadEventPhoto } from "@/lib/pictures";
 import { loadSession } from "@/lib/session";
 
 import { applyCalendar, applyChanges, applyItem, applyMembership } from "./apply";
 import { getDb, notifyChanged } from "./client";
-import { knownIdentity, setIdentity, updateCalendar, updateProfile } from "./repo";
+import {
+  knownIdentity,
+  setEventPhotoRef,
+  setIdentity,
+  updateCalendar,
+  updateProfile,
+} from "./repo";
 import { adoptOwnPlansId } from "./seed";
 
 /**
@@ -140,14 +146,19 @@ async function run(): Promise<SyncResult> {
   if (pushed.refused !== null) await handleRefused(db, token, pushed.refused);
   const pulled = pushed.stopped === "unauthenticated" ? { applied: 0, failed: null } : await pull(db, token);
 
-  // Covers picked on this phone go up last, and then the queue is drained once
-  // more to send the edits that set them. After the push, because a calendar
-  // has to exist on the server before anything can be uploaded to it. After
-  // the pull, because the edit carries the version this phone believes the
-  // calendar is at, and an edit made from a version the pull was about to
-  // replace is refused: the picture would go up and never be set. Not at all
-  // if either half stopped, since an upload would only fail the same way.
-  if (pushed.stopped === null && pulled.failed === null && (await uploadCovers(db, token)) > 0) {
+  // Pictures picked on this phone go up last, covers and then event photos,
+  // and then the queue is drained once more to send the edits that set them.
+  // After the push, because a calendar or an event has to exist on the server
+  // before anything can be uploaded to it. After the pull, because the edit
+  // carries the version this phone believes the calendar or the event is at,
+  // and an edit made from a version the pull was about to replace is refused:
+  // the picture would go up and never be set. Not at all if either half
+  // stopped, since an upload would only fail the same way.
+  if (
+    pushed.stopped === null &&
+    pulled.failed === null &&
+    (await uploadCovers(db, token)) + (await uploadEventPhotos(db, token)) > 0
+  ) {
     const again = await push(db, token);
     pushed = {
       count: pushed.count + again.count,
@@ -250,6 +261,107 @@ async function uploadCovers(db: ReturnType<typeof getDb>, token: string): Promis
     sent += 1;
   }
   return sent;
+}
+
+/**
+ * Upload every event photo that is still a file on this phone. Returns how
+ * many went.
+ *
+ * uploadCovers again, for events: a row holding a path IS an upload waiting,
+ * and the path is swapped for the reference when the file has gone.
+ *
+ * Only events the server has confirmed (base_version, which a pull or the
+ * reply to this phone's own write sets). That leaves an event whose create is
+ * still queued for next time, and it leaves the example calendars alone for
+ * good: the server has never heard of them, and a photo picked for an example
+ * event would be asked about on every sync to be told so.
+ */
+async function uploadEventPhotos(db: ReturnType<typeof getDb>, token: string): Promise<number> {
+  const rows = db
+    .getAllSync<{ event_id: string; calendar_id: string; image_key: string }>(
+      `SELECT event_id, calendar_id, image_key FROM events
+        WHERE image_key IS NOT NULL AND base_version > 0`,
+    )
+    .filter((row) => isDeviceOnlyCover(row.image_key));
+
+  // Only if the row still holds the path this was started with, as for a
+  // cover. Then the server is asked what the event shows, because clearing
+  // the path leaves this phone showing no photo while everybody else still
+  // sees the one the server holds, and the feed will not mention a photo that
+  // has not changed.
+  const forget = async (row: (typeof rows)[number]): Promise<void> => {
+    const cleared = db.runSync(
+      "UPDATE events SET image_key = NULL WHERE event_id = ? AND image_key = ?",
+      [row.event_id, row.image_key],
+    );
+    if (cleared.changes > 0) await takeServersPhoto(db, token, row.calendar_id, row.event_id, null);
+  };
+
+  let sent = 0;
+  for (const row of rows) {
+    const file = pickedFile(row.image_key);
+    if (file === null) {
+      // The picture is gone from this phone: nothing to send, nothing to show.
+      await forget(row);
+      continue;
+    }
+
+    const outcome = await uploadEventPhoto(row.calendar_id, row.event_id, file, token);
+    if (outcome.kind === "later") break;
+    if (outcome.kind === "refused") {
+      if (__DEV__) console.warn(`[sync] photo refused for ${row.event_id}: ${outcome.detail}`);
+      // A 404 is the server not knowing the event, or not having this route
+      // yet. Neither says anything about the picture, and the pull that has
+      // just run would have removed an event that is really gone, so the
+      // photo stays on this phone and is offered again on the next sync.
+      // Anything else (not allowed, not a picture) is the same answer for
+      // ever, and the photo nobody else will ever see is let go.
+      if (outcome.status !== 404) await forget(row);
+      continue;
+    }
+
+    // The row takes the reference and the edit that tells the server is
+    // queued behind it; not, if another photo was picked in the meantime.
+    if (setEventPhotoRef(row.event_id, row.image_key, outcome.ref)) sent += 1;
+  }
+  return sent;
+}
+
+/**
+ * Make an event's row say what the server says its photo is.
+ *
+ * For when this phone's idea of the photo cannot be trusted and nothing in
+ * the feed is coming to correct it. `held` is what the row is expected to
+ * hold; a row that has moved on since (another photo picked) is left alone.
+ * Nothing changes when the server cannot be reached.
+ *
+ * The link in the answer is not used. The reference is the point, and the
+ * picture is fetched when a screen draws it.
+ */
+async function takeServersPhoto(
+  db: ReturnType<typeof getDb>,
+  token: string,
+  calendarId: string,
+  eventId: string,
+  held: string | null,
+): Promise<void> {
+  const shown = await call<{ ref: string }>({
+    method: "GET",
+    path: `/v1/calendars/${calendarId}/events/${eventId}/photo`,
+    token,
+  });
+  const theirs = shown.ok
+    ? shown.value.ref
+    : shown.error.kind === "status" && shown.error.status === 404
+      ? null
+      : undefined;
+  if (theirs === undefined) return;
+  // IS, not =, so that a row expected to hold nothing matches one that does.
+  db.runSync("UPDATE events SET image_key = ? WHERE event_id = ? AND image_key IS ?", [
+    theirs,
+    eventId,
+    held,
+  ]);
 }
 
 // --- push ------------------------------------------------------------------
@@ -360,6 +472,17 @@ async function push(
         // not outrank the server's or the pull would refuse to overwrite it.
         settle(db, row);
       });
+      // An event edit that carried a photo's reference and was refused. If
+      // the reference was what the server would not take (its upload never
+      // arrived, or was not a picture), the row still holds it, nothing in
+      // the feed will replace it, and every later edit of the event would
+      // send it again and be refused the same way. So the row is put back to
+      // what the server shows.
+      const refusedPhoto = (body as { imageKey?: unknown } | null)?.imageKey;
+      const eventId = /\/events\/([^/]+)$/.exec(row.path)?.[1];
+      if (eventId !== undefined && typeof refusedPhoto === "string" && looksLikePictureRef(refusedPhoto)) {
+        await takeServersPhoto(db, token, row.calendar_id, eventId, refusedPhoto);
+      }
       continue;
     }
 
