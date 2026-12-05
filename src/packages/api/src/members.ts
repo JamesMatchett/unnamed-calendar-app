@@ -10,7 +10,7 @@
 import type { CalendarId, Instant, MemberStatus, MembershipItem, UserId } from "@calder/core";
 import { SK, SK_PREFIX, calendarPk, isOwner, leavingWouldOrphan } from "@calder/core";
 import type { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
-import { QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { DeleteCommand, GetCommand, QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 
 import { accessTo } from "./access.js";
 import { client } from "./db.js";
@@ -82,27 +82,57 @@ export async function removeMember(
     }
   }
 
-  const done = await db.send(
-    new UpdateCommand({
+  const key = { PK: calendarPk(calendarId), SK: SK.member(userId) };
+
+  // Anything this person left at the door goes with them. A request that
+  // outlived their joining would otherwise be an owner's one tap from
+  // letting them back in, unmarked and without their asking (decision 49).
+  await db.send(
+    new DeleteCommand({
       TableName: table,
-      Key: { PK: calendarPk(calendarId), SK: SK.member(userId) },
-      // REMOVE the index keys: that is what takes the calendar out of their
-      // list without deleting the row that resolves their name (§8.4).
-      UpdateExpression:
-        "SET #status = :status, #at = :now, #wasRemoved = :wasRemoved REMOVE GSI1PK, GSI1SK",
-      ExpressionAttributeNames: {
-        "#status": "status",
-        "#at": self ? "leftAt" : "removedAt",
-        "#wasRemoved": "wasRemoved",
-      },
-      ExpressionAttributeValues: {
-        ":status": status,
-        ":now": now,
-        ":wasRemoved": !self || target?.wasRemoved === true,
-      },
-      ReturnValues: "ALL_NEW",
+      Key: { PK: calendarPk(calendarId), SK: SK.joinRequest(userId) },
     }),
   );
+
+  let done;
+  try {
+    done = await db.send(
+      new UpdateCommand({
+        TableName: table,
+        Key: key,
+        // REMOVE the index keys: that is what takes the calendar out of their
+        // list without deleting the row that resolves their name (§8.4).
+        //
+        // `wasRemoved` is only ever raised here. Leaving does not touch it,
+        // so walking out cannot wipe the mark of having been thrown out.
+        UpdateExpression: self
+          ? "SET #status = :status, #at = :now REMOVE GSI1PK, GSI1SK"
+          : "SET #status = :status, #at = :now, #wasRemoved = :yes REMOVE GSI1PK, GSI1SK",
+        // Only an active membership ends. The reads above are not consistent,
+        // and without this a leave sent as an owner removes the same person
+        // would land second and record a removal as a departure.
+        ConditionExpression: "#status = :active",
+        ExpressionAttributeNames: {
+          "#status": "status",
+          "#at": self ? "leftAt" : "removedAt",
+          ...(self ? {} : { "#wasRemoved": "wasRemoved" }),
+        },
+        ExpressionAttributeValues: {
+          ":status": status,
+          ":now": now,
+          ":active": "active",
+          ...(self ? {} : { ":yes": true }),
+        },
+        ReturnValues: "ALL_NEW",
+      }),
+    );
+  } catch (cause) {
+    if ((cause as { name?: string }).name !== "ConditionalCheckFailedException") throw cause;
+    // Already out, by whichever write got there first. That one stands.
+    const current = await db.send(new GetCommand({ TableName: table, Key: key, ConsistentRead: true }));
+    if (current.Item === undefined) return { ok: false, status: 404, detail: "not a member" };
+    return { ok: true, membership: current.Item as MembershipItem };
+  }
 
   return { ok: true, membership: done.Attributes as MembershipItem };
 }

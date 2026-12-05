@@ -5,6 +5,8 @@ import { ScrollView, Text, View } from "react-native";
 
 import { PrimaryButton } from "@/components/form";
 import { Card, EmptyState, Muted } from "@/components/ui";
+import { getCalendar } from "@/db/repo";
+import { syncNow } from "@/db/sync";
 import { formatDateRange } from "@/lib/format";
 import { joinByInvite, previewInvite } from "@/lib/invites";
 import type { JoinOutcome, PreviewOutcome } from "@/lib/invites";
@@ -37,6 +39,7 @@ export default function JoinScreen() {
   const [attempt, setAttempt] = useState(0);
   const [outcome, setOutcome] = useState<JoinOutcome | null>(null);
   const [joining, setJoining] = useState(false);
+  const [opening, setOpening] = useState(false);
 
   useEffect(() => {
     let current = true;
@@ -114,8 +117,20 @@ export default function JoinScreen() {
       ? outcome.calendarId
       : invite.calendarId;
 
-  const open = () => {
+  const open = async () => {
     if (calendarId === undefined) return;
+    // Somebody an owner has let in since this phone last synced is told they
+    // are in by the server before the phone holds the calendar. Fetch it
+    // first: the calendar's screen has nothing to draw otherwise.
+    if (getCalendar(calendarId) === null) {
+      setOpening(true);
+      await syncNow();
+      setOpening(false);
+      if (getCalendar(calendarId) === null) {
+        setPreview({ kind: "unreachable" });
+        return;
+      }
+    }
     router.dismissAll();
     router.navigate({
       pathname: "/calendar/[calendarId]",
@@ -132,7 +147,11 @@ export default function JoinScreen() {
             name={invite.name}
             subtitle={outcome?.kind === "joined" ? "You're in." : "You're already in this one."}
           />
-          <PrimaryButton label="Open it" onPress={open} />
+          <PrimaryButton
+            label={opening ? "One moment" : "Open it"}
+            disabled={opening}
+            onPress={() => void open()}
+          />
         </ScrollView>
       </>
     );

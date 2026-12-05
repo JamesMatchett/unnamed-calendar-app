@@ -189,24 +189,57 @@ Do these in order. The first one may be urgent for a different reason: data.
 
 This is the one large piece of code between here and a useful test.
 
-- [ ] **No server route can put a second person into a calendar.** The API writes a
-      membership in one place, calendar creation, for the creator
-      (`src/packages/api/src/calendars.ts:139-147`). The only member route is DELETE. Every
-      invite and join function on the phone writes SQLite and queues nothing. Pick one:
-  - [ ] **Add by `&handle`** (smallest): `POST /v1/calendars/{id}/members` with
-        `{handle}`, owner only, looks up `HANDLE#`, writes the member. A types B's handle
-        and B has the calendar on the next sync. No website needed.
-  - [ ] **Invite link**: the server stores the token (today it is minted on the phone and
-        never sent), a route resolves it, a route redeems it, and `app/join/[token].tsx`
-        asks the server. Today B opening A's link always sees "This invite has expired",
-        because it looks in B's own SQLite.
-- [ ] **Decide approval.** (You) New calendars are created with `requireApproval` true and
-      the approval path has no route, no feed handling and no notification. For the alpha
-      either admit on join and hide the toggle, or build the request and answer routes.
-- [ ] **If links are used, they need somewhere to land.** Nothing serves `site/`, and the
-      apex zone is outside Terraform. iOS only hands `https://calandder.com/join/...` to
-      the app when `/.well-known/apple-app-site-association` is served with 200 and JSON.
-      Stopgap without a site: share `calandder://join/<token>` and add a paste-a-code field.
+- [x] **No server route can put a second person into a calendar.** Built as the invite
+      link, 5 December (decision 49; Architecture §7.1, "As built", has the routes and
+      the reasoning). The server makes and keeps the link, a person holding it asks to
+      join, and an owner lets them in or turns them away; with "Approve everyone who
+      joins" off they are in at once. Somebody who was removed before always waits, and
+      the owner is told. Nobody is ever let into a person's own plans. On the phone the
+      invite screen, the join screen and "Waiting to join" all use the server now.
+      Checked by 37 tests against a real table (`src/packages/api/test/invites.test.mjs`).
+      Tried on the simulator on 5 December against a stand-in for the server (the real
+      API bundle on a throwaway table on the laptop, with a scripted second person), in
+      both directions: the phone asked to join the other person's calendar, was let in
+      and opened it with both names in it; the other person asked to join a calendar
+      made on the phone, showed under "Waiting to join" after a sync, and "Let them in"
+      put them in the member list. Also seen: "Join" with approval off, and a replaced
+      link reading as expired. **Not seen**, because it needs dev and a second phone:
+      two real accounts, a code scanned by a camera, an `https://` link opening the app,
+      "No" on a request, and "Replace this link" pressed on the phone.
+      A security review of the route found three things, all fixed and tested in the
+      same change: a request could outlive the person's joining another way and later
+      let a removed person back in on one tap; a 404 said why, which told a stranger
+      whether a calendar id was real (this was true of the older routes too, and is
+      fixed for all of them); and leaving at the moment of being removed could wipe the
+      "removed before" mark.
+      **Not on dev until this merges**: six new routes need the API's Terraform
+      applying, which CI does on a merge to main. A phone on the new build before then
+      is told the calendar cannot be shared with a link, and an opened invite reads as
+      expired.
+  - [ ] **Add by `&handle`**, and "Invite someone" by name: not built. Nobody can be
+        looked up on the server yet, so the search, the Invite button and
+        `InvitePeopleDialog` still write to the phone alone (see T2).
+- [x] **Decide approval.** Both were built, so the toggle is real: on, a link gets a
+      request that an owner answers in the calendar's settings; off, it gets you in.
+      There is still no notification either way. The owner sees a request after their
+      next sync, and the joiner sees the calendar after theirs.
+- [ ] **If links are used, they need somewhere to land.** (You) This is now what stands
+      between the join route and a tester using it. On 5 December `calandder.com` had
+      no address at all, so the link the invite screen shares and draws as a code
+      (`https://calandder.com/join/<token>`) opens nothing. Nothing serves `site/`, and
+      the apex zone is outside Terraform. iOS only hands the link to the app when
+      `/.well-known/apple-app-site-association` is served with 200 and JSON. The join
+      screen itself works from `calandder://join/<token>`, which is how it was tried.
+      Stopgap without a site: share that form, or add a paste-a-link field.
+- [ ] **Removing somebody does not replace the link.** (You) They still know it. With
+      approval on they wait at the door, marked as removed before. With approval off a
+      second account of theirs walks in. Until the app says so, replace the link after
+      removing somebody for cause. Worth a prompt on the remove button.
+- [ ] **A calendar more than 90 days old cannot be joined whole.** A new member's first
+      sync asks for changes since 0, the change log keeps 90 days, and there is no
+      snapshot to start from (§5.2), so they would get the recent changes and miss the
+      older events. No calendar on dev is that old yet. It needs the snapshot, or a
+      first sync that reads the calendar's partition directly.
 - [ ] **Token refresh after an hour has never been seen on a device.** The code reads
       correctly. Sign in, wait 65 minutes, add an event, check it reached the server.
 - [ ] **Never seen across two accounts:** RSVPs showing on both phones, leaving, deleting
@@ -583,7 +616,7 @@ November 2026 (first item of T0).
 | Backend architecture | Settled — Architecture.md v0.2, 44 logged decisions |
 | Data model | Settled to the key-schema level; item attributes specified in §4.3 |
 | Sync and offline | **Built.** Change log, delta endpoint, mutation queue, client push/pull (§5) |
-| Invites, membership, roles | Designed (§7, §8); leaving and removal are on the API, invites are still local |
+| Invites, membership, roles | The invite link, joining and approval are on the API (§7.1 "As built", decision 49), with leaving and removal. Inviting a named person and changing roles are still local |
 | Event lifecycle and approvals | Designed (§8); create, edit, cancel, delete and RSVP are on the API, suggestions are still local |
 | App IA and key flows | Settled (§3.5) |
 | Festivals, promoters, SEO | Designed but **deferred past v1** (§6.4–6.6) |

@@ -164,7 +164,19 @@ const ERROR_NAMES: Record<number, string> = {
   410: "gone",
 };
 
+/**
+ * A refusal, with the reason, except for a 404.
+ *
+ * A 404 is what somebody who is not in a calendar gets, and the reasons for
+ * one say exactly what the status was chosen to hide: "no such calendar"
+ * against "not a member" tells a stranger whether an id is real (see
+ * accessTo). So the reason for a 404 goes to the log and not to the caller.
+ */
 function refused(status: number, detail: string): HttpResult {
+  if (status === 404) {
+    console.info(JSON.stringify({ refused: 404, detail }));
+    return json(404, { error: "not_found" });
+  }
   return json(status, { error: ERROR_NAMES[status] ?? "error", detail });
 }
 

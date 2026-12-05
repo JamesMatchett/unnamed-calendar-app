@@ -651,6 +651,25 @@ export async function joinByInvite(
       await countUse(table, inviteId, db);
     } catch (cause) {
       if (!isConditionFailure(cause)) throw cause;
+      // The first request stands, but never without the mark. Whatever left
+      // an older request here, an owner must not be shown somebody who was
+      // removed as though they were new.
+      if (request.previouslyRemoved) {
+        await db
+          .send(
+            new UpdateCommand({
+              TableName: table,
+              Key: { PK: pk, SK: SK.joinRequest(actor) },
+              UpdateExpression: "SET #mark = :yes",
+              ConditionExpression: "attribute_exists(SK)",
+              ExpressionAttributeNames: { "#mark": "previouslyRemoved" },
+              ExpressionAttributeValues: { ":yes": true },
+            }),
+          )
+          .catch((again: unknown) => {
+            if (!isConditionFailure(again)) throw again;
+          });
+      }
     }
     return { ok: true, outcome: "requested" };
   }
@@ -665,6 +684,13 @@ export async function joinByInvite(
     db,
   );
   if (membership === null) return GONE;
+  // Somebody who asked while approval was on, and walks in now it is off, is
+  // no longer waiting. Left behind, the request would sit in every owner's
+  // list beside a member, and after a removal it would be one tap from
+  // letting them back in without their asking again.
+  await db.send(
+    new DeleteCommand({ TableName: table, Key: { PK: pk, SK: SK.joinRequest(actor) } }),
+  );
   await countUse(table, inviteId, db);
   return { ok: true, outcome: "joined", calendar, membership };
 }

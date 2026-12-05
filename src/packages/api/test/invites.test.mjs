@@ -628,6 +628,111 @@ test("somebody who was removed waits to be let in, even with approval off, and t
   assert.equal((await accessTo(TABLE, TRIP, LUKE, db)).ok, true);
 });
 
+test("a request does not outlive getting in another way, or being removed", async () => {
+  // Asked while approval was on; the owner switched it off without answering.
+  const token = await tripWithLink();
+  await joinByInvite(TABLE, token, LUKE, "Luke", NOW, db);
+  assert.notEqual(await request(TRIP, LUKE), undefined);
+  const edited = await editCalendar(TABLE, TRIP, JAMES, { requireApproval: false, version: 1 }, NOW, db);
+  assert.equal(edited.ok, true);
+
+  // In by the link now. Still listed as waiting, they would be one tap from
+  // being let back in after a removal, without asking and without the mark.
+  assert.equal((await joinByInvite(TABLE, token, LUKE, "Luke", NOW, db)).outcome, "joined");
+  assert.equal(await request(TRIP, LUKE), undefined);
+
+  // And should a request be there anyway (a write that stopped halfway),
+  // removing the person takes it with them.
+  await db.send(
+    new PutCommand({
+      TableName: TABLE,
+      Item: {
+        PK: calendarPk(TRIP),
+        SK: SK.joinRequest(LUKE),
+        entityType: "joinRequest",
+        calendarId: TRIP,
+        userId: LUKE,
+        displayName: "Luke",
+        requestedAt: NOW,
+        previouslyRemoved: false,
+      },
+    }),
+  );
+  await removeMember(TABLE, TRIP, JAMES, LUKE, "removed", NOW, db);
+  assert.equal(await request(TRIP, LUKE), undefined);
+  const refused = await approveJoin(TABLE, TRIP, JAMES, LUKE, LATER, db);
+  assert.equal(refused.status, 404);
+  assert.equal((await accessTo(TABLE, TRIP, LUKE, db)).ok, false);
+});
+
+test("an older request left standing is still marked when a removed person asks again", async () => {
+  const token = await tripWithLink({ requireApproval: false });
+  await joinByInvite(TABLE, token, LUKE, "Luke", NOW, db);
+  await removeMember(TABLE, TRIP, JAMES, LUKE, "removed", NOW, db);
+  await db.send(
+    new PutCommand({
+      TableName: TABLE,
+      Item: {
+        PK: calendarPk(TRIP),
+        SK: SK.joinRequest(LUKE),
+        entityType: "joinRequest",
+        calendarId: TRIP,
+        userId: LUKE,
+        displayName: "Luke",
+        requestedAt: NOW,
+        previouslyRemoved: false,
+      },
+    }),
+  );
+
+  assert.equal((await joinByInvite(TABLE, token, LUKE, "Luke", LATER, db)).outcome, "requested");
+  const waiting = await request(TRIP, LUKE);
+  assert.equal(waiting.previouslyRemoved, true);
+  assert.equal(waiting.requestedAt, NOW);
+});
+
+test("leaving as an owner removes you does not turn the removal into a departure", async () => {
+  const token = await tripWithLink({ requireApproval: false });
+  await joinByInvite(TABLE, token, LUKE, "Luke", NOW, db);
+
+  // Luke's leave has read him as active; the owner's removal lands before
+  // his write does. Without a condition on that write he would be recorded
+  // as having left, unmarked, and the link would let him straight back in.
+  let raced = false;
+  const racing = {
+    send: async (command) => {
+      if (!raced && command.constructor.name.startsWith("UpdateCommand")) {
+        raced = true;
+        await removeMember(TABLE, TRIP, JAMES, LUKE, "removed", NOW, db);
+      }
+      return db.send(command);
+    },
+  };
+  const left = await removeMember(TABLE, TRIP, LUKE, LUKE, "left", LATER, racing);
+  assert.equal(raced, true);
+  assert.equal(left.ok, true);
+  assert.equal(left.membership.status, "removed");
+
+  const after = await member(TRIP, LUKE);
+  assert.equal(after.status, "removed");
+  assert.equal(after.wasRemoved, true);
+  assert.equal(after.leftAt, undefined);
+  assert.equal((await joinByInvite(TABLE, token, LUKE, "Luke", LATER, db)).outcome, "requested");
+});
+
+test("leaving does not wipe the mark of an earlier removal", async () => {
+  const token = await tripWithLink({ requireApproval: false });
+  await joinByInvite(TABLE, token, LUKE, "Luke", NOW, db);
+  await removeMember(TABLE, TRIP, JAMES, LUKE, "removed", NOW, db);
+  await joinByInvite(TABLE, token, LUKE, "Luke", NOW, db);
+  await approveJoin(TABLE, TRIP, JAMES, LUKE, NOW, db);
+
+  const left = await removeMember(TABLE, TRIP, LUKE, LUKE, "left", LATER, db);
+  assert.equal(left.membership.status, "left");
+  assert.equal(left.membership.wasRemoved, true);
+  assert.equal((await joinByInvite(TABLE, token, LUKE, "Luke", LATER, db)).outcome, "requested");
+});
+
 test("somebody who left comes straight back when approval is off", async () => {
   const token = await tripWithLink({ requireApproval: false });
   await joinByInvite(TABLE, token, LUKE, "Luke", NOW, db);
@@ -755,6 +860,30 @@ test("the routes carry the token in the body, and say one thing to a stranger", 
       path: { calendarId: TRIP, userId: SARAH },
     });
     assert.equal(notTheirs.statusCode, 404);
+
+    // Somebody outside a calendar is told the same thing about one that
+    // exists and one that does not, on every route that names a calendar.
+    // The reason goes to the log; in the answer it would say which.
+    const quiet = console.info;
+    console.info = () => {};
+    try {
+      for (const calendarId of [TRIP, HOME, ownPlansCalendarId(JAMES)]) {
+        const path = { calendarId, userId: SARAH };
+        for (const key of [
+          "PUT /v1/calendars/{calendarId}/invite",
+          "POST /v1/calendars/{calendarId}/invite",
+          "PUT /v1/calendars/{calendarId}/members/{userId}",
+          "DELETE /v1/calendars/{calendarId}/join-requests/{userId}",
+          "DELETE /v1/calendars/{calendarId}/members/{userId}",
+        ]) {
+          const answer = await call(key, SARAH, { path });
+          assert.equal(answer.statusCode, 404, key);
+          assert.deepEqual(read(answer), { error: "not_found" }, key);
+        }
+      }
+    } finally {
+      console.info = quiet;
+    }
   } finally {
     delete process.env.CALDER_TABLE;
   }

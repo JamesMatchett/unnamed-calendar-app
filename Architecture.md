@@ -553,7 +553,7 @@ One table, `uca-main`, on-demand, PITR on, Streams on (`NEW_AND_OLD_IMAGES`), on
 | Change suggestion | `CAL#{cid}` | `SUGG#{eid}#{sid}` | — | — |
 | Availability (arrive/depart) | `CAL#{cid}` | `AVAIL#{uid}` | — | — |
 | Change-log entry | `CAL#{cid}` | `CHG#{seq:012d}` | — | — |
-| Invite token | `INVITE#{sha256(token)}` | `META` | — | — |
+| Invite link | `INVITE#{sha256(token)}` | `META` | — | — |
 | IdP identity mapping | `IDENTITY#{sub}` | `META` | — | — |
 | Handle claim | `HANDLE#{handle}` | `META` | — | — |
 | Notification | `USER#{uid}` | `NOTIF#{ts}#{nid}` | — | — |
@@ -625,6 +625,7 @@ allowMemberInvites: bool                     # may non-owners invite / mint link
 allowMemberEvents: bool                      # default true — off makes it curated
 sourceFestId?                                # §6.1
 icsToken                                     # §5.6, rotatable
+inviteId?                                    # sha256 of the live invite link's token, §7.1
 status: 'active' | 'deleted'                  # 30-day restorable soft delete, §8.5
 deletedAt?
 createdBy, createdAt
@@ -725,7 +726,7 @@ Two notes on `lastUpdatedBy` and `allowSuggestions`:
 | 9 | Set my arrival/departure | `PutItem SK=AVAIL#{uid}` |
 | 10 | Group availability view | from pattern 3 |
 | 11 | Delta sync since seq N | `Query PK=CAL#{cid}, SK BETWEEN CHG#{N+1:012d} AND CHG#\uffff` |
-| 12 | Redeem an invite | `GetItem PK=INVITE#{hash}` then `TransactWriteItems` to add membership + increment use count |
+| 12 | Redeem an invite | `GetItem PK=INVITE#{hash}`, `GetItem` the calendar's `META` and require its `inviteId` to be that hash, then a conditional put of the membership or the join request, then `ADD useCount` (§7.1; no transaction, decision 49) |
 | 13 | My upcoming events across all calendars | `Query GSI1 PK=USER#{uid}, SK begins_with RSVP#` |
 | 14 | My inbox | `Query PK=USER#{uid}, SK begins_with NOTIF#` (descending, paginated) |
 | 15 | Invites waiting for me at first sign-in | `Query PK=PENDING#{sha256(email)}` then claim into memberships |
@@ -1232,6 +1233,12 @@ broken links, no reprocessing.
 
 ## 7. Invites, connections and people
 
+> **Amended by decision 49.** The signed token described in the next two paragraphs was
+> not built. The link carries an opaque random token and every check is the server's; why,
+> and what was built, is at the end of §7.1 A. The paragraphs are kept because offline
+> validation is still the answer if a phone ever holds something to show for an invite
+> before it has asked the server.
+
 The QR encodes a compact **signed** token — `{cid, role, exp, nonce}`, signed with an
 asymmetric KMS key (or an HMAC from Parameter Store if you prefer simplicity). The public
 key ships in the app, so a scanning device can **validate the token's structure and expiry
@@ -1280,6 +1287,108 @@ calendar. The owner still gates who actually gets in.
 
 One UI consequence: when an owner sends a direct invite, say so at that moment — "you'll
 confirm when they accept" — so the second prompt reads as the design rather than a bug.
+
+**As built, December 2026 (decision 49).** `src/packages/api/src/invites.ts` is the only
+code that makes somebody a member of a calendar they did not create.
+
+*The token is opaque, not signed.* Sixteen bytes from the system's random source, in
+lower-case hex so that no chat app reads part of it as formatting or trims the end off a
+pasted link. A signature exists so a phone can check a token with no network; a phone that
+is not in the calendar holds nothing to show once it has, so the check would save no
+request, and a signing key (KMS, or an HMAC key the function must be allowed to read) is
+infrastructure with nothing to do. The server makes the token. It is not made on the phone,
+because Hermes has no cryptographic random source (see `ids.ts`).
+
+*Where it is kept.* `INVITE#{sha256(token)}` / `META`, in a partition of its own, holding
+the calendar it is for, who made it, when, a use count **and the token**. The hash is the
+key so that keys, which reach logs and metrics, are never tokens. The token is kept as well
+because everybody who may invite has to be shown the same link on every phone they own,
+and a server that kept only the hash could not show it twice: the second owner to open the
+invite screen would have to replace the first owner's link to have one. A read of the
+table therefore gives up live tokens, which with approval on are worth "may ask to join".
+
+*Which link is live* is one attribute on the calendar's `META`: `inviteId`, the hash. A
+token works only while the calendar names it. So replacing the link is one conditional
+write, every older copy fails from that write on whether or not its item has been tidied
+away, and "invite-only" is the attribute being absent. Making or replacing a link does not
+raise the calendar's `version`, since it is not a settings edit and must not refuse one a
+phone has queued.
+
+*The token never reaches the change feed.* The feed is the calendar's partition, sent to
+every member, including those who may not invite. `META` carries the hash, and memberships
+and join requests record the link somebody came by as that same hash (`viaInviteToken`,
+named for the token and never holding it).
+
+| Route | Who | What |
+|---|---|---|
+| `PUT /v1/calendars/{id}/invite` | `canInvite` | The calendar's link, made if it has none. Asking twice gives the same link |
+| `POST /v1/calendars/{id}/invite` | `canInvite` | A new link in place of the old. 409 if somebody else replaced it in the same moment |
+| `POST /v1/invites/preview` | anybody signed in | What the link is for: name, dates, two counts, who made the link, and for this caller whether they are in, waiting, or will need approving |
+| `POST /v1/invites/join` | anybody signed in | In at once, or a `JOINREQ#` for an owner, by `joinNeedsApproval` |
+| `PUT /v1/calendars/{id}/members/{userId}` | owner | Lets in somebody who asked. Nobody who has not asked can be added |
+| `DELETE /v1/calendars/{id}/join-requests/{userId}` | owner | Turns them away. Leaves no mark; they may ask again |
+
+The token travels in the request body on the two `/v1/invites` routes and never in a path,
+because paths are what access logs keep. The join takes a token and no calendar id: which
+calendar is whatever the token's own item says, so a token cannot be aimed at another one.
+
+*What somebody outside is told.* The preview above and nothing else, and no calendar id
+until they are a member. Every refusal to them is one 404, whether the link was replaced,
+never issued, malformed, or the calendar is deleted. The same holds on the routes that
+name a calendar: a 404 from this API carries no reason, on any route, because "no such
+calendar" beside "not a member" tells a stranger which ids are real. The reason is logged.
+
+*One way in.* Both the join and the owner's approval end in one function, `admit`. It
+refuses a person's own plans (decision 48), restores the sparse index keys so the calendar
+is back in a returning person's list, keeps `wasRemoved`, and always makes a **member**: an
+owner who left and comes back by a link does not come back owning the calendar. A direct
+invite, or a hidden calendar holding one event for chosen friends, would be another route
+ending in the same function.
+
+*No transactions*, as for calendar creation: the test engine has none. Each operation is
+ordered so that stopping halfway is harmless and a repeat finishes it. The link's item is
+written before the calendar points at it (the failure is a token that opens nothing), and a
+membership before its request is removed (the failure is a request beside a member, which
+the next approval tidies).
+
+*A request never outlives the person's way in, or their removal.* Somebody who asked while
+approval was on and walks in once it is off has their request deleted as they are admitted,
+and removing or leaving deletes any request under that person's id. Otherwise a stale
+request would sit one tap from re-admitting somebody an owner had since removed, without
+their asking and without the "removed before" mark. For the same reason the mark is only
+ever raised: leaving does not write it, the write that ends a membership is conditional on
+the membership being active (so a leave racing a removal cannot record the removal as a
+departure), and a removed person asking again marks whatever request is already there.
+
+*Left out of this slice, on purpose:*
+
+- **The preview needs a signed-in caller.** §3.5 wants one unauthenticated route so the
+  web page can say "Join *Ibiza 2027*" to somebody without the app. That is a route with
+  no authoriser and its own rate limit, and there is no join page on the site yet.
+- **No expiry and no use limit.** A link lives until it is replaced or the calendar is
+  deleted. `useCount` is kept and shown; nothing caps it.
+- **No way to switch the link off without making another.** Replacing it and not sharing
+  the new one has the same effect.
+- **Join requests go to every member's phone**, because they live in the calendar's
+  partition and the feed is not filtered by role. Only owners are shown them and only an
+  owner's answer is accepted. Filtering the feed would mean a member made an owner later
+  never receives the requests that were already waiting.
+- **Nobody is notified.** A request shows in the calendar's settings after the owner's next
+  sync, and an approved calendar appears in the joiner's list after theirs (§7.5, §7.6).
+- **A calendar older than the change log's 90 days** cannot yet be joined whole: a new
+  member's first sync starts at sequence 0, which is the 410 case of §5.2, and there is no
+  snapshot to start from.
+- **Removing somebody does not replace the link.** Everybody who came by the link knows
+  it, and so does every member who was shown it. With approval on, a removed person who
+  comes back is held at the door and marked. With approval off, the link still lets in a
+  second account of theirs. An owner who removes somebody for cause should replace the
+  link, and the app does not yet say so. The same goes for switching member invites off.
+- **A join already in flight can finish just after the link is replaced**, approval is
+  switched on, or the calendar is deleted: the link is checked and the membership written
+  in two steps, a few milliseconds apart, with no transaction to join them.
+- **Replacing a link leaves the requests it brought.** An owner still decides each one, and
+  a request records the link it came by, but nothing on screen says "this came by the old
+  link".
 
 **B. The direct invite** — addressed to a person by email or in-app username, and this is the
 one that solves the install problem. A pending invite is a *record*, not a link, so it
@@ -1789,6 +1898,7 @@ assumption, and an amendment from a mistake.
 | 46 | Tickets held for other people ride on the holder's RSVP item as `ticketsFor` and `spareTickets`; their own stays `ticketStatus`. A ticket held for a member counts as that member's; one for somebody outside the calendar is a spare | §4.3 |
 | 47 | An event's photo is an uploaded picture like a cover: set as `imageKey` by whoever may edit the event, read by every member of its calendar. The profile picture is not, because it belongs to an account and not a calendar, so who may see it is a separate decision | §3.4 |
 | 48 | A person's own plans is its own kind of calendar, told by its id (`OWN{userId}`) and by nothing stored: nobody is invited to it, it never collects arrivals, and it cannot be deleted. The server enforces what it can see (`collectAvailability` and `allowMemberInvites` stay false; a join route must refuse it); once signed in, every install of an account treats the derived calendar as its own plans | §4.3, §7 |
+| 49 | The invite link is an opaque random token made by the server, not a signed one: kept in `INVITE#{sha256(token)}` with the token itself so every inviter is shown the same link, live only while the calendar's `inviteId` names it, and never in the change feed. Joining takes the token alone, in a request body. Every way into a calendar ends in one function that refuses a person's own plans and always makes a member. Amends §7 | §7, §7.1 |
 
 ---
 
