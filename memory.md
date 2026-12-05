@@ -220,7 +220,9 @@ the tester build; wiring it is the slow fix.
 Found on the first phone run, 5 December:
 
 - [ ] **A calendar's cover picture is gone after a reinstall, and nobody else ever sees
-      it.** Built, applied to dev, seen on the simulator, not yet seen on a phone. Covers
+      it.** Built, on dev, and seen on the owner's phone in build 0.1.0 (3) on 5 December:
+      a cover set from the simulator showed on the phone, and covers stayed after closing
+      the app and after a reinstall. Not seen: a second account. Covers
       are now uploaded (Architecture.md §3.4): the picker shrinks a picture to 1600 px as a
       JPEG, the sync sends it to a private bucket through a form the API signs, and the
       calendar stores a reference `pic:{calendarId}/{id}.jpg`. Only members of the calendar
@@ -229,9 +231,10 @@ Found on the first phone run, 5 December:
       and prod will need the same. Seen on the simulator against dev: a picked picture
       arrives under `cal/`, a second pick removes the first from the bucket, a relaunch
       with the phone's copy deleted fetches it again, and the object answers 403 to a plain
-      request. To finish: a new build, then check on two phones, above all that a second
-      member sees the cover and a non-member is refused (that is only tested against a
-      fake bucket). Left out: event photos and the profile picture still stay on the phone
+      request. To finish: check with a second account that another member sees the cover
+      and a non-member is refused (that is only tested against a fake bucket). Build
+      0.1.0 (2) does not count for any of this: it was built from a folder that had not
+      been pulled, so it was build 1's code again. Left out: event photos and the profile picture still stay on the phone
       that picked them; pictures of a deleted calendar are not removed from the bucket; a
       replaced cover's copy stays in the phone's cache folder until iOS clears it.
 - [ ] **A deleted calendar's id can be used again once its META item has expired.** Found
@@ -252,19 +255,30 @@ Found on the first phone run, 5 December:
       get one more on its next fresh install. Dev holds four un-flagged ones for the
       owner as of 5 December (build 1 was reinstalled twice more that morning; a fifth,
       unused, was deleted). One is the simulator's current and one is probably the
-      phone's; delete the rest by hand once a fresh install of build 2 has made the
-      derived one.
+      phone's; delete the rest by hand once a fresh install of build 3 has made the
+      derived one. The owner reinstalled build 3 and did not say whether a second "My own
+      plans" appeared.
 - [x] **Anybody could become an owner of a calendar by repeating its create.** Found
       while fixing the one above. `PUT /v1/calendars/{id}` wrote an owner's membership for
       whoever asked. Only the person who made the calendar may repeat it now, and an
       own-plans id is refused unless it is the caller's own.
 - [x] **"Show my code, or invite someone" reads as two things and is one.** Now two
       links on People: "Show my code" opens the code, "Invite someone" opens the share
-      sheet. Not yet seen on a phone.
+      sheet. Seen on the owner's phone in build 3.
 - [x] **The Calendars list in date order.** Asked for by the owner on 5 December. One
       list: earlier above, later below, opening centred on the trip under way; a calendar
       with no dates sits at today (`calendarTimeline` in core). Private calendars have a
-      badge in place of their own section. Not yet seen on a phone.
+      badge in place of their own section. Date order seen on the owner's phone in build
+      3; where the list opens was not mentioned.
+- [x] **The photo picker was slow to open.** Reported from build 3. The crop step
+      (`allowsEditing`) made the picker library use the system's old picker; without it
+      the current one is used, which also needs no Photos permission, so the app no longer
+      asks for one. There is no crop step now: a cover is drawn cut to its middle. The
+      picker hands over the original file and the app saves a fresh JPEG from it, so if
+      that fails the pick is refused, not sent as it was (the original can carry where it
+      was taken). Seen on the simulator: the current picker opens, one tap picks, a HEIC
+      whose file held a location arrived on dev as a 1600 px JPEG with none. Not yet on a
+      phone, which is where the slowness was.
 
 Wrong or lost data:
 
