@@ -1,4 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
+import { useState } from "react";
 import { Image, Text, View } from "react-native";
 
 import { coverSource } from "@/lib/images";
@@ -21,12 +22,20 @@ export function Cover({
   radiusSize?: number;
 }) {
   const t = useTheme();
+  // Which value failed, rather than a flag, so choosing another picture is not
+  // hidden by the last one's failure.
+  const [failed, setFailed] = useState<string | null>(null);
   const source = coverSource(value);
-  if (!source) return null;
+  // A picture that will not load is drawn as no picture. A picked cover is a
+  // path into this phone's storage (§3.4) and iOS moves that storage on a
+  // reinstall, so the path can outlive the file; an empty grey box where the
+  // picture was reads as the app being broken.
+  if (!source || failed === value) return null;
 
   return (
     <Image
       source={source}
+      onError={() => setFailed(value ?? null)}
       resizeMode="cover"
       accessibilityIgnoresInvertColors
       style={{

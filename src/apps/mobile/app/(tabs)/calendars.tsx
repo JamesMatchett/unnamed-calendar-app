@@ -1,8 +1,9 @@
 import { Ionicons } from "@expo/vector-icons";
 import { Link, useRouter } from "expo-router";
+import { useEffect, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 
-import { isPastCalendar } from "@calder/core";
+import { calendarTimeline } from "@calder/core";
 
 import { Cover } from "@/components/Cover";
 import { AvatarStack, Card, EmptyState } from "@/components/ui";
@@ -16,6 +17,58 @@ export default function CalendarsScreen() {
   const router = useRouter();
   const calendars = useQuery("calendars", () => listCalendars());
 
+  // Where the list opens: centred on the anchor, once, and never again, or
+  // every sync that touched a calendar would pull the list out from under a
+  // thumb. Every card reports where it is, not only the anchor, because the
+  // anchor can change to a card that was laid out long ago and will not
+  // report again.
+  const scroller = useRef<ScrollView>(null);
+  const placed = useRef(false);
+  const boxes = useRef(new Map<string, { y: number; height: number }>());
+  const [viewport, setViewport] = useState(0);
+  const [content, setContent] = useState(0);
+
+  // One run through time: older above, later below. The order and the anchor
+  // are calendarTimeline in @calder/core, where they are tested; this only
+  // draws them.
+  const now = new Date();
+  const timeline = calendarTimeline(
+    calendars.map((c) => ({
+      row: c,
+      name: c.name,
+      mode: c.mode,
+      startDate: c.start_date,
+      endDate: c.end_date,
+      eventCount: c.event_count,
+      lastEventEnd: c.last_event_end,
+    })),
+    localDate(now),
+    now.toISOString(),
+  );
+  const anchorId = timeline.anchor?.row.calendar_id;
+
+  useEffect(() => {
+    // A list that fits has nowhere to scroll to, and is left unplaced: a fresh
+    // install opens with one calendar and gets the rest from its first sync,
+    // and that is the moment it should find its place.
+    if (placed.current || anchorId === undefined || content <= viewport) return;
+    // A frame later, and cancelled if anything here changes first. The list's
+    // height and the cards' positions come from one layout but arrive
+    // separately, and acting on the first to land would place the list by
+    // where the anchor used to be.
+    const frame = requestAnimationFrame(() => {
+      const box = boxes.current.get(anchorId);
+      if (box === undefined) return;
+      placed.current = true;
+      // In the middle of the screen where there is room, so what came before
+      // is visibly above and what comes next visibly below.
+      const centred = box.y - (viewport - box.height) / 2;
+      const y = Math.max(0, Math.min(centred, content - viewport));
+      if (y > 0) scroller.current?.scrollTo({ y, animated: false });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [viewport, content, anchorId]);
+
   if (calendars.length === 0) {
     return (
       <EmptyState
@@ -27,64 +80,50 @@ export default function CalendarsScreen() {
     );
   }
 
-  // A trip that has happened goes to the bottom, under its own heading, so the
-  // list leads with what is coming. The rule is in @calder/core: dates AND
-  // events both behind us, and never a calendar with nothing in it.
-  const now = new Date();
-  const today = localDate(now);
-  const past = calendars.filter((c) =>
-    isPastCalendar(
-      { mode: c.mode, endDate: c.end_date, eventCount: c.event_count, lastEventEnd: c.last_event_end },
-      today,
-      now.toISOString(),
-    ),
-  );
-  const current = calendars.filter((c) => !past.includes(c));
-
-  // Private first: they are the person's own, and burying them under trips they
-  // share with other people gets the emphasis backwards.
-  const priv = current.filter((c) => c.is_private === 1);
-  const bounded = current.filter((c) => c.is_private !== 1 && c.mode === "bounded");
-  const continuous = current.filter(
-    (c) => c.is_private !== 1 && c.mode === "continuous",
-  );
-
   return (
     <View style={{ flex: 1 }}>
       <ScrollView
-        contentContainerStyle={{ padding: space.lg, paddingBottom: 96, gap: space.xl }}
+        ref={scroller}
+        onLayout={(e) => setViewport(e.nativeEvent.layout.height)}
+        onContentSizeChange={(_width, height) => setContent(height)}
+        contentContainerStyle={{ padding: space.lg, paddingBottom: 96 }}
       >
-      {priv.length > 0 ? (
-        <Section title="Private">
-          {priv.map((c) => (
-            <CalendarCard key={c.calendar_id} calendar={c} />
-          ))}
-        </Section>
-      ) : null}
-
-      {bounded.length > 0 ? (
-        <Section title="Trips, Holidays, Festivals and more">
-          {bounded.map((c) => (
-            <CalendarCard key={c.calendar_id} calendar={c} />
-          ))}
-        </Section>
-      ) : null}
-
-      {continuous.length > 0 ? (
-        <Section title="Ongoing calendars">
-          {continuous.map((c) => (
-            <CalendarCard key={c.calendar_id} calendar={c} />
-          ))}
-        </Section>
-      ) : null}
-
-      {past.length > 0 ? (
-        <Section title="Past calendars">
-          {past.map((c) => (
-            <CalendarCard key={c.calendar_id} calendar={c} />
-          ))}
-        </Section>
-      ) : null}
+        {/* Flat, not a View per section: a card's measured position is then
+            its position in the list, which is what scrolling to it needs. */}
+        {(
+          [
+            ["Earlier", timeline.earlier],
+            ["Now", timeline.current],
+            ["Coming up", timeline.upcoming],
+          ] as const
+        )
+          .filter(([, list]) => list.length > 0)
+          .flatMap(([title, list], section) => [
+            <Text
+              key={title}
+              style={{
+                ...type.label,
+                color: t.color.textMuted,
+                marginTop: section === 0 ? 0 : space.xl,
+              }}
+            >
+              {title}
+            </Text>,
+            ...list.map(({ row }) => (
+              <View
+                key={row.calendar_id}
+                style={{ marginTop: space.sm }}
+                onLayout={(e) => {
+                  boxes.current.set(row.calendar_id, {
+                    y: e.nativeEvent.layout.y,
+                    height: e.nativeEvent.layout.height,
+                  });
+                }}
+              >
+                <CalendarCard calendar={row} />
+              </View>
+            )),
+          ])}
       </ScrollView>
 
       {/* Creating is the action this screen exists to make easy, so it stays
@@ -124,16 +163,6 @@ function localDate(d: Date): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
-  const t = useTheme();
-  return (
-    <View style={{ gap: space.sm }}>
-      <Text style={{ ...type.label, color: t.color.textMuted }}>{title}</Text>
-      {children}
-    </View>
-  );
-}
-
 function CalendarCard({
   calendar,
 }: {
@@ -170,12 +199,14 @@ function CalendarCard({
             <Text style={{ ...type.heading, color: t.color.text, flex: 1 }}>
               {calendar.name}
             </Text>
-            {/* Not on private calendars: they are yours by definition, and a
-                badge that is always there on a whole section says nothing. It
-                earns its place only where some calendars are yours and some are
-                not. */}
-            {calendar.my_role === "owner" && calendar.is_private !== 1 ? (
-              <OwnerBadge />
+            {/* One or the other. A private calendar is yours by definition, so
+                "Owner" on it says nothing; what needs saying, now that private
+                calendars no longer have a section to themselves, is that nobody
+                else is in it. */}
+            {calendar.is_private === 1 ? (
+              <Badge icon="lock-closed-outline" label="Private" color={t.color.textMuted} />
+            ) : calendar.my_role === "owner" ? (
+              <Badge icon="key-outline" label="Owner" color={t.color.going} />
             ) : null}
           </View>
           {calendar.description ? (
@@ -206,11 +237,19 @@ function CalendarCard({
 }
 
 /**
- * Marks the calendars this person runs, so "can I change this?" is answerable
- * from the list rather than by opening each one and looking for the controls.
+ * Owner marks the calendars this person runs, so "can I change this?" is
+ * answerable from the list rather than by opening each one and looking for the
+ * controls. Private marks the ones nobody else is in.
  */
-function OwnerBadge() {
-  const t = useTheme();
+function Badge({
+  icon,
+  label,
+  color,
+}: {
+  icon: React.ComponentProps<typeof Ionicons>["name"];
+  label: string;
+  color: string;
+}) {
   return (
     <View
       style={{
@@ -221,20 +260,11 @@ function OwnerBadge() {
         paddingVertical: 3,
         borderRadius: radius.pill,
         borderWidth: 1,
-        borderColor: t.color.going,
+        borderColor: color,
       }}
     >
-      <Ionicons name="key-outline" size={11} color={t.color.going} />
-      <Text
-        style={{
-          ...type.caption,
-          fontSize: 11,
-          fontWeight: "700",
-          color: t.color.going,
-        }}
-      >
-        Owner
-      </Text>
+      <Ionicons name={icon} size={11} color={color} />
+      <Text style={{ ...type.caption, fontSize: 11, fontWeight: "700", color }}>{label}</Text>
     </View>
   );
 }

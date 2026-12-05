@@ -125,6 +125,11 @@ export interface CalendarItem extends BaseItem {
   readonly name: string;
   readonly description?: string;
   readonly coverImageUrl?: string;
+  /**
+   * Nobody else may be invited. Absent on calendars made before the server kept
+   * it, which the phone reads as "keep whatever I already believed".
+   */
+  readonly isPrivate?: boolean;
   readonly mode: CalendarMode;
   readonly startDate?: IsoDate;
   readonly endDate?: IsoDate;
@@ -507,4 +512,17 @@ export function canEditEvent(input: {
   if (input.status === "cancelled") return false;
   if (input.role === null) return false;
   return input.role === "owner" || input.createdBy === input.userId;
+}
+
+/**
+ * Whether a cover value only means something on the phone that chose it.
+ *
+ * A picture picked from the library is a path into that phone's own storage
+ * until uploads exist (§3.4). Sent to the server it is a string no other
+ * member can open, and one this phone cannot open either after a reinstall. A
+ * bundled cover's key and an https URL are the two values that travel.
+ */
+export function isDeviceOnlyCover(value: string): boolean {
+  if (value.startsWith("/")) return true;
+  return /^[a-z][a-z0-9+.-]*:/i.test(value) && !/^https:\/\//i.test(value);
 }

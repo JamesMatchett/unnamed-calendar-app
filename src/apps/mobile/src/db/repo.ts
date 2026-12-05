@@ -27,6 +27,7 @@ import {
   normaliseHandle,
   classifyPresence,
   isActionable,
+  isDeviceOnlyCover,
   newCalendarId,
   newEventId,
   resolveRsvp,
@@ -41,6 +42,7 @@ import type { Appearance } from "@/theme";
 import { getDb, notifyChanged } from "./client";
 import {
   CURRENT_USER_ID,
+  adoptOwnPlansId,
   ensureOwnPlans,
   fixturesWanted,
   loadFixtures,
@@ -716,7 +718,7 @@ export function createCalendar(input: NewCalendar): string {
         `create:${calendarId}`,
         calendarId,
         `/v1/calendars/${calendarId}`,
-        JSON.stringify(input),
+        JSON.stringify({ ...input, coverImage: sendableCover(input.coverImage) }),
         now,
       ],
     );
@@ -724,6 +726,19 @@ export function createCalendar(input: NewCalendar): string {
 
   notifyChanged();
   return calendarId;
+}
+
+/**
+ * The cover as the server should hear it.
+ *
+ * A picture picked from the library is a path into this phone's storage until
+ * uploads exist (§3.4). It stays in the local row, where it works, and is left
+ * out of what is sent: nobody else could open it, and neither could this phone
+ * after a reinstall. Undefined, not null, so the key is absent rather than
+ * read as "remove the cover".
+ */
+function sendableCover(value: string | null | undefined): string | null | undefined {
+  return typeof value === "string" && isDeviceOnlyCover(value) ? undefined : value;
 }
 
 // --- presence (§4.3) -------------------------------------------------------
@@ -890,7 +905,7 @@ export function updateCalendar(
  * Same two shapes as queueEventWrite: a create still in the queue has its body
  * rewritten from the row, otherwise a PATCH goes behind it carrying the
  * version the server last confirmed. Only the settings the server knows are
- * sent; travel mode and privacy are this phone's until the item grows them.
+ * sent; travel mode is this phone's until the item grows it.
  */
 function queueCalendarWrite(
   db: ReturnType<typeof getDb>,
@@ -902,6 +917,7 @@ function queueCalendarWrite(
     allowMemberInvites: boolean;
     allowMemberEvents: boolean;
     coverImage: string | null;
+    isPrivate: boolean;
   }>,
 ): void {
   const row = db.getFirstSync<{
@@ -940,7 +956,7 @@ function queueCalendarWrite(
         allowMemberEvents: row.allow_member_events === 1,
         travelMode: row.travel_mode,
         isPrivate: row.is_private === 1,
-        coverImage: row.cover_image,
+        coverImage: sendableCover(row.cover_image),
       }),
       `create:${calendarId}`,
     ]);
@@ -955,9 +971,14 @@ function queueCalendarWrite(
     "allowMemberInvites",
     "allowMemberEvents",
     "coverImage",
+    // The server keeps the flag now, so a change that stayed on the phone
+    // would be undone by the next thing the server said about the calendar.
+    "isPrivate",
   ] as const) {
     if (patch[key] !== undefined) edit[key] = patch[key];
   }
+  // A cover that only exists on this phone is not an edit the server can hold.
+  if (sendableCover(patch.coverImage) === undefined) delete edit["coverImage"];
   if (Object.keys(edit).length === 0) return;
 
   db.runSync(
@@ -2894,6 +2915,11 @@ export function deleteCalendar(calendarId: string): void {
  */
 export function adoptServerIdentity(userId: string): void {
   const db = getDb();
+  // Before the first sync of this sign-in, so the create that goes out names
+  // the calendar this account already has rather than a second one. And
+  // before the user re-key below: a derived own-plans id contains a user id,
+  // and re-keying the user first would rewrite it in the queue alone.
+  adoptOwnPlansId(db, userId);
   const previous = CURRENT_USER_ID;
   if (previous !== userId) {
     // A name or handle still waiting to be sent was the previous account's

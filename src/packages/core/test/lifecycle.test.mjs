@@ -4,6 +4,7 @@ import { test } from "node:test";
 import {
   canDeleteCalendar,
   canLeaveCalendar,
+  calendarTimeline,
   canRemoveMember,
   deleteStep,
   isPastCalendar,
@@ -83,4 +84,76 @@ test("events passed but the dates have not is not past", () => {
 test("continuous calendars and calendars without an end date are never past", () => {
   assert.equal(isPastCalendar({ ...over, mode: "continuous" }, TODAY, NOW), false);
   assert.equal(isPastCalendar({ ...over, endDate: null }, TODAY, NOW), false);
+});
+
+// --- the Calendars list as a timeline ---------------------------------------
+
+const LIST_DAY = "2026-12-05";
+const LIST_NOW = "2026-12-05T10:00:00.000Z";
+const trip = (name, startDate, endDate, extra = {}) => ({
+  name, mode: "bounded", startDate, endDate, eventCount: 0, lastEventEnd: null, ...extra,
+});
+const ongoing = (name) => ({
+  name, mode: "continuous", startDate: null, endDate: null, eventCount: 0, lastEventEnd: null,
+});
+const finished = { eventCount: 2, lastEventEnd: "2026-01-01T00:00:00.000Z" };
+const names = (list) => list.map((c) => c.name);
+
+test("the calendars list runs oldest to newest and opens on the trip under way", () => {
+  const timeline = calendarTimeline(
+    [
+      trip("Lisbon next spring", "2027-04-01", "2027-04-08"),
+      ongoing("My own plans"),
+      trip("Berlin", "2026-12-05", "2026-12-12"),
+      trip("Porto last year", "2025-06-01", "2025-06-08", finished),
+      trip("New Year", "2026-12-30", "2027-01-02"),
+      trip("Rome in spring", "2026-03-01", "2026-03-05", finished),
+    ],
+    LIST_DAY,
+    LIST_NOW,
+  );
+
+  assert.deepEqual(names(timeline.earlier), ["Porto last year", "Rome in spring"]);
+  // Berlin began today, so it comes before the calendar that has no dates.
+  assert.deepEqual(names(timeline.current), ["Berlin", "My own plans"]);
+  assert.deepEqual(names(timeline.upcoming), ["New Year", "Lisbon next spring"]);
+  assert.equal(timeline.anchor.name, "Berlin");
+});
+
+test("with no trip under way the list opens on the calendar with no dates", () => {
+  const timeline = calendarTimeline(
+    [
+      trip("New Year", "2026-12-30", "2027-01-02"),
+      ongoing("My own plans"),
+      trip("Rome in spring", "2026-03-01", "2026-03-05", finished),
+    ],
+    LIST_DAY,
+    LIST_NOW,
+  );
+  assert.equal(timeline.anchor.name, "My own plans");
+});
+
+test("a trip whose dates have gone but which is empty is not what the list opens on", () => {
+  // Not past by isPastCalendar, because it has nothing in it, so it stays with
+  // what is current. It is not under way either.
+  const timeline = calendarTimeline(
+    [trip("Never happened", "2026-02-01", "2026-02-03"), trip("New Year", "2026-12-30", "2027-01-02")],
+    LIST_DAY,
+    LIST_NOW,
+  );
+  assert.deepEqual(names(timeline.current), ["Never happened"]);
+  assert.equal(timeline.anchor.name, "New Year");
+});
+
+test("the latest-started of two trips under way is the one the list opens on", () => {
+  const timeline = calendarTimeline(
+    [trip("Long stay", "2026-11-01", "2026-12-20"), trip("Berlin", "2026-12-04", "2026-12-12")],
+    LIST_DAY,
+    LIST_NOW,
+  );
+  assert.equal(timeline.anchor.name, "Berlin");
+});
+
+test("no calendars is no anchor", () => {
+  assert.equal(calendarTimeline([], LIST_DAY, LIST_NOW).anchor, null);
 });

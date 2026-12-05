@@ -77,6 +77,25 @@ export async function shareLink({
   }
 }
 
+/**
+ * Your own link, sent rather than shown.
+ *
+ * The same link the code screen draws as a QR: it adds you for somebody who
+ * has the app and gets it for somebody who does not. Without a handle there is
+ * nobody to add yet, so it is the app's own link.
+ */
+export const shareMyLink = (handle: string, displayName: string): Promise<void> => {
+  const mine = handle.trim();
+  return shareLink({
+    text:
+      mine.length > 0
+        ? `Add me on Cal&der, I'm &${mine}`
+        : "Cal&der is a shared calendar for making plans with people.",
+    url: mine.length > 0 ? friendUrl(mine, displayName) : APP_INVITE_URL,
+    subject: "Cal&der",
+  });
+};
+
 /** Bringing somebody who is not on Cal&der onto it. */
 export const shareAppInvite = (): Promise<void> =>
   shareLink({

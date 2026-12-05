@@ -29,7 +29,10 @@ import {
   SK,
   calendarPk,
   daysFromNow,
+  isDeviceOnlyCover,
+  isOwnPlansCalendarId,
   isOwner,
+  ownPlansCalendarId,
   userPk,
 } from "@calder/core";
 import type { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
@@ -61,10 +64,9 @@ export interface NewCalendar {
   readonly coverImage?: string | null;
 }
 
-export interface Created {
-  readonly created: boolean;
-  readonly calendar: CalendarItem;
-}
+export type Created =
+  | { readonly ok: true; readonly created: boolean; readonly calendar: CalendarItem }
+  | { readonly ok: false; readonly status: 409; readonly detail: string };
 
 /**
  * Create a calendar, or notice it is already there.
@@ -84,6 +86,12 @@ export interface Created {
  * implement it, and an untested create path on the one operation that must not
  * half-happen is worse than a tested two-step whose failure mode is documented
  * and self-healing. identity.ts made the same call for the same reason.
+ *
+ * ONLY THE PERSON WHO MADE IT MAY REPEAT IT. The second half writes an owner's
+ * membership, so a repeat from anybody else would be a way to become an owner
+ * of any calendar whose id you had seen. An own-plans id is refused before
+ * anything is written unless it is the caller's own, because that id is
+ * derived from a user id other members can see (ownPlansCalendarId in core).
  */
 export async function createCalendar(
   table: string,
@@ -94,7 +102,19 @@ export async function createCalendar(
   now: Instant,
   db: DynamoDBDocumentClient = client(),
 ): Promise<Created> {
-  const calendar: CalendarItem = {
+  if (isOwnPlansCalendarId(calendarId) && calendarId !== ownPlansCalendarId(actor)) {
+    return { ok: false, status: 409, detail: "that calendar id belongs to another account" };
+  }
+
+  // A path into one phone's storage is dropped rather than refused: the build
+  // already on testers' phones sends one with every picked cover, and losing
+  // the whole calendar over a picture nobody else could have opened is worse.
+  const cover =
+    typeof input.coverImage === "string" && !isDeviceOnlyCover(input.coverImage)
+      ? input.coverImage
+      : undefined;
+
+  let calendar: CalendarItem = {
     PK: calendarPk(calendarId),
     SK: SK.meta(),
     entityType: "calendar",
@@ -116,7 +136,8 @@ export async function createCalendar(
     lastUpdatedBy: actor,
     ...(input.startDate === undefined ? {} : { startDate: input.startDate }),
     ...(input.endDate === undefined ? {} : { endDate: input.endDate }),
-    ...(input.coverImage == null ? {} : { coverImageUrl: input.coverImage }),
+    ...(cover === undefined ? {} : { coverImageUrl: cover }),
+    ...(input.isPrivate === true ? { isPrivate: true } : {}),
   } as CalendarItem;
 
   let created = true;
@@ -134,6 +155,24 @@ export async function createCalendar(
     // outcome rather than an error. Fall through to the membership write: the
     // whole point of doing it again is to finish a create that stopped halfway.
     created = false;
+
+    const existing = await db.send(
+      new GetCommand({
+        TableName: table,
+        Key: { PK: calendarPk(calendarId), SK: SK.meta() },
+        ConsistentRead: true,
+      }),
+    );
+    const stored = existing.Item as CalendarItem | undefined;
+    if (stored !== undefined) {
+      if (stored.createdBy !== actor) {
+        return { ok: false, status: 409, detail: "that calendar id is already in use" };
+      }
+      // What is there, not what was asked for: the phone applies this answer
+      // as the outcome of its write, and a reinstall repeating the create for
+      // its own-plans calendar must get the calendar back as it now stands.
+      calendar = stored;
+    }
   }
 
   const membership: MembershipItem = {
@@ -167,7 +206,7 @@ export async function createCalendar(
     // quietly restore them to owner.
   }
 
-  return { created, calendar };
+  return { ok: true, created, calendar };
 }
 
 /**
@@ -241,6 +280,7 @@ export interface CalendarEdit {
   readonly allowMemberInvites?: boolean;
   readonly requireApproval?: boolean;
   readonly coverImage?: string | null;
+  readonly isPrivate?: boolean;
   /** The version the client believes it is editing. Required (§5.4). */
   readonly version: number;
 }
@@ -252,6 +292,7 @@ const EDITABLE = {
   allowMemberInvites: "allowMemberInvites",
   requireApproval: "requireApproval",
   coverImage: "coverImageUrl",
+  isPrivate: "isPrivate",
 } as const;
 
 /**
@@ -297,6 +338,8 @@ export async function editCalendar(
   for (const [field, attribute] of Object.entries(EDITABLE)) {
     const value = edit[field as keyof typeof EDITABLE];
     if (value === undefined) continue;
+    // Dropped, as on create: a path into one phone's storage is not a cover.
+    if (field === "coverImage" && typeof value === "string" && isDeviceOnlyCover(value)) continue;
     sets.push(`#${attribute} = :${attribute}`);
     names[`#${attribute}`] = attribute;
     values[`:${attribute}`] = value;
@@ -329,7 +372,7 @@ export async function editCalendar(
 
 export type DeleteCalendarResult =
   | { readonly ok: true; readonly calendar: CalendarItem }
-  | { readonly ok: false; readonly status: 403 | 404; readonly detail: string };
+  | { readonly ok: false; readonly status: 403 | 404 | 409; readonly detail: string };
 
 /**
  * Delete a calendar, for everyone in it.
@@ -352,6 +395,12 @@ export async function deleteCalendar(
   now: Instant,
   db: DynamoDBDocumentClient = client(),
 ): Promise<DeleteCalendarResult> {
+  // The one calendar an account always has. Every install asks for it by the
+  // same id, so a deleted one would be handed back, deleted, to the next
+  // install that asked, and that install would have nowhere to put anything.
+  if (isOwnPlansCalendarId(calendarId)) {
+    return { ok: false, status: 409, detail: "your own plans cannot be deleted" };
+  }
   const access = await accessTo(table, calendarId, actor, db);
   if (!access.ok) {
     // accessTo cannot tell "deleted" from "not yours" to a caller, but it can

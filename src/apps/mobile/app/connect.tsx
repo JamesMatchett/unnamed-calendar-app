@@ -5,7 +5,7 @@ import QRCode from "react-native-qrcode-svg";
 
 import { Card, Muted } from "@/components/ui";
 import { getProfile } from "@/db/repo";
-import { APP_INVITE_URL, friendUrl, shareLink } from "@/lib/share";
+import { APP_INVITE_URL, friendUrl, shareMyLink } from "@/lib/share";
 import { useQuery } from "@/lib/useQuery";
 import { radius, space, type, useTheme } from "@/theme";
 
@@ -32,14 +32,7 @@ export default function ConnectScreen() {
   const ready = handle.length > 0;
   const url = ready ? friendUrl(handle, profile.displayName) : APP_INVITE_URL;
 
-  const share = () =>
-    void shareLink({
-      text: ready
-        ? `Add me on Cal&der, I'm &${handle}`
-        : "Cal&der is a shared calendar for making plans with people.",
-      url,
-      subject: "Cal&der",
-    });
+  const share = () => void shareMyLink(handle, profile.displayName);
 
   return (
     <>

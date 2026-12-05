@@ -10,12 +10,13 @@ import type {
 import { Alert } from "react-native";
 
 import { call, profile, type ApiFailure, type Method } from "@/lib/api";
-import { getIdToken } from "@/lib/auth";
+import { getIdToken, uidFromToken } from "@/lib/auth";
 import { loadSession } from "@/lib/session";
 
 import { applyCalendar, applyChanges, applyItem, applyMembership } from "./apply";
 import { getDb, notifyChanged } from "./client";
 import { knownIdentity, setIdentity, updateProfile } from "./repo";
+import { adoptOwnPlansId } from "./seed";
 
 /**
  * Sync (§5.2, §5.3): push whatever is queued, then pull what has changed.
@@ -123,6 +124,14 @@ async function run(): Promise<SyncResult> {
     setStatus({ signedIn: false, lastAt: status.lastAt, lastError: result.failed });
     return result;
   }
+
+  // Here as well as at sign-in, because a sync can come first: iOS keeps the
+  // Keychain when an app is deleted, so a reinstall opens with a session and a
+  // new database, and this runs before anybody is asked to sign in. Sending
+  // the own-plans create under the id it was minted with is exactly the
+  // duplicate the derived id exists to prevent.
+  const uid = uidFromToken(token);
+  if (uid !== null) adoptOwnPlansId(db, uid);
 
   const pushed = await push(db, token);
   if (pushed.refused !== null) await handleRefused(db, token, pushed.refused);

@@ -5,7 +5,7 @@
  */
 
 import type { TravelMode } from "@calder/core";
-import { ulid } from "@calder/core";
+import { ownPlansCalendarId, ulid } from "@calder/core";
 import type * as SQLite from "expo-sqlite";
 
 /**
@@ -266,6 +266,45 @@ export function ensureOwnPlans(db: SQLite.SQLiteDatabase): void {
     );
     queueOwnPlansCreate(db, OWN_PLANS_ID);
   });
+}
+
+/**
+ * Give this phone's own-plans calendar the id the account derives.
+ *
+ * The calendar exists before anybody has signed in, because the first screen
+ * needs somewhere to put an event, so it starts under an id minted on the
+ * spot. Left like that, every reinstall and every second phone sent the server
+ * a new "My own plans" and then pulled the earlier ones down beside it. At
+ * sign-in the account is known, and so is the one id its own-plans calendar
+ * has everywhere (ownPlansCalendarId in core): re-keying to it turns the queued
+ * create into a repeat of one the server may already hold, which it answers
+ * with the calendar as it stands, and the pull then fills it.
+ *
+ * Only while the create is still in the queue. Once it has been sent the
+ * server knows the calendar by the minted id and there is nothing to re-key it
+ * to: that is every install made before this existed, and it keeps what it has.
+ */
+export function adoptOwnPlansId(db: SQLite.SQLiteDatabase, userId: string): void {
+  const target = ownPlansCalendarId(userId);
+  if (OWN_PLANS_ID === target) return;
+
+  const unsent = db.getFirstSync<{ n: number }>(
+    "SELECT COUNT(*) AS n FROM mutation_queue WHERE mutation_id = ?",
+    [`create:${OWN_PLANS_ID}`],
+  );
+  if ((unsent?.n ?? 0) === 0) return;
+
+  // Already here under the derived id: another account's leftovers were handed
+  // to this one on the same phone. Two rows cannot share the id, so leave both.
+  const taken = db.getFirstSync<{ n: number }>(
+    "SELECT COUNT(*) AS n FROM calendars WHERE calendar_id = ?",
+    [target],
+  );
+  if ((taken?.n ?? 0) > 0) return;
+
+  rekeyCalendar(db, OWN_PLANS_ID, target);
+  db.runSync("INSERT OR REPLACE INTO meta (key, value) VALUES ('own_plans_id', ?)", [target]);
+  setOwnPlansId(target);
 }
 
 /**

@@ -9,6 +9,7 @@ import { Card, EmptyState, Muted } from "@/components/ui";
 import type { FriendGrants } from "@/db/repo";
 import {
   acceptFriendRequest,
+  getProfile,
   answerEventInvite,
   answerInvite,
   listEventInvitesForMe,
@@ -22,6 +23,7 @@ import {
   sendFriendRequest,
 } from "@/db/repo";
 import { formatDateRange, formatEventTime } from "@/lib/format";
+import { shareMyLink } from "@/lib/share";
 import { useQuery } from "@/lib/useQuery";
 import { radius, space, type, useTheme } from "@/theme";
 
@@ -39,6 +41,7 @@ export default function PeopleScreen() {
 
   const [query, setQuery] = useState("");
 
+  const profile = useQuery("profile", () => getProfile());
   const invites = useQuery("invites", () => listPendingInvites());
   const eventInvites = useQuery("event-invites", () => listEventInvitesForMe());
   const incoming = useQuery("friends:in", () => listFriends("pending_in"));
@@ -61,15 +64,16 @@ export default function PeopleScreen() {
     router.push({ pathname: "/person/[userId]", params: { userId } });
 
   /**
-   * Your own code, which carries the share sheet with it.
+   * Two ways to reach somebody, each behind its own name.
    *
-   * This used to open the sheet directly. That covers somebody you are
-   * messaging and misses the commonest case entirely: two people stood next to
-   * each other, where the natural move is to hold up a phone. The code screen
-   * does both, and putting the sheet one tap further away costs the remote case
-   * almost nothing.
+   * Holding up a phone is the natural move for two people stood next to each
+   * other, and sending a link is the move for anybody else. They were one
+   * link, "Show my code, or invite someone", that opened the code: on a real
+   * phone that read as two buttons doing the same thing, and the person who
+   * wanted to send a link had no way to know it was a tap further in.
    */
-  const inviteToApp = () => router.push("/connect");
+  const showCode = () => router.push("/connect");
+  const invite = () => void shareMyLink(profile.handle, profile.displayName);
 
   return (
     <>
@@ -220,28 +224,37 @@ export default function PeopleScreen() {
               the invite right there turns a dead end into the next step, and
               keeping it visible the rest of the time means nobody has to search
               for a person they know is missing to find it. */}
-          <Pressable
-            onPress={inviteToApp}
-            accessibilityRole="button"
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: space.sm,
-              paddingVertical: space.xs,
-            }}
-          >
-            <Ionicons name="person-add-outline" size={15} color={t.color.accent} />
-            <Text style={{ ...type.caption, color: t.color.accent }}>
-              Show my code, or invite someone
-            </Text>
-          </Pressable>
+          <View style={{ flexDirection: "row", gap: space.xl }}>
+            {(
+              [
+                { label: "Show my code", icon: "qr-code-outline", onPress: showCode },
+                { label: "Invite someone", icon: "person-add-outline", onPress: invite },
+              ] as const
+            ).map((action) => (
+              <Pressable
+                key={action.label}
+                onPress={action.onPress}
+                accessibilityRole="button"
+                hitSlop={8}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: space.sm,
+                  paddingVertical: space.xs,
+                }}
+              >
+                <Ionicons name={action.icon} size={15} color={t.color.accent} />
+                <Text style={{ ...type.caption, color: t.color.accent }}>{action.label}</Text>
+              </Pressable>
+            ))}
+          </View>
 
           {searching ? (
             results.length === 0 ? (
               <Card style={{ gap: space.sm }}>
                 <Muted>Nobody matching "{query.trim()}".</Muted>
                 <Pressable
-                  onPress={inviteToApp}
+                  onPress={invite}
                   accessibilityRole="button"
                 >
                   <Text style={{ ...type.label, color: t.color.accent }}>

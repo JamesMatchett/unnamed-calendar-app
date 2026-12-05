@@ -175,10 +175,15 @@ Do these in order. The first one may be urgent for a different reason: data.
       first accept an invitation as a user on your App Store Connect team (up to 100).
       External testers are added by email alone, but the first build goes through Beta App
       Review and needs the T4 privacy items. For friends, internal is the quick path.
-- [ ] **One real round trip on a phone.** (You) Never recorded. On the build testers will
-      get: sign in with Apple, make a calendar and an event, see Settings > Account show an
-      id and the queue empty. This also proves the Apple key, Services ID and SSM values
-      still match, which cannot be seen from the repo. Write the date and build number here.
+- [x] **One real round trip on a phone.** Done 5 December, build 0.1.0 (1), installed from
+      TestFlight on the owner's iPhone (uploaded with Apple's Transporter, not
+      `eas submit`). Sign in with Apple worked, so the Apple key, Services ID and SSM values
+      still match. Calendars made on the phone reached dev at 01:28 UTC, the `&james`
+      handle was claimed through the profile route, and after an uninstall and reinstall
+      the calendars came back. Not looked at: Settings > Account and the queue count, and
+      two phones sharing anything. Three faults came out of the run; they are at the top of
+      T2. Transporter also warned that from April 2027 Apple takes only builds made with
+      the iOS 27 SDK (Xcode 27); this build used 26.5.
 
 ### T1. Two testers cannot share a calendar
 
@@ -211,6 +216,41 @@ This is the one large piece of code between here and a useful test.
 
 Mostly small. For each feature that never leaves the phone the quick fix is to hide it in
 the tester build; wiring it is the slow fix.
+
+Found on the first phone run, 5 December:
+
+- [ ] **A calendar's cover picture is gone after a reinstall, and nobody else ever sees
+      it.** Half done. The picker returns a `file://` path inside the app's own folder
+      (`src/apps/mobile/src/lib/pickImage.ts`), and that path was queued and stored by the
+      server as `coverImageUrl`. Now the phone does not send it, the server does not keep
+      one if sent (build 1 still sends them), the phone ignores the ones stored before
+      (`isDeviceOnlyCover` in core), and a picture that will not load is drawn as no
+      picture, not an empty box. What is left is the real fix: upload it (Architecture.md
+      §3.4 is not built). Until then a cover stays on the phone that picked it, and is lost
+      on reinstall. An app update moves the app's folder too, so it probably goes then as
+      well (not tested).
+- [x] **Every reinstall adds another "My own plans".** Fixed in code, not yet seen on a
+      phone. The calendar's id is derived from the account (`ownPlansCalendarId` in core)
+      and the phone re-keys to it at sign-in while its create is unsent (`adoptOwnPlansId`
+      in `src/apps/mobile/src/db/seed.ts`), so a reinstall or a second phone repeats a
+      create the server already holds. The same adoption runs at the top of every sync,
+      because iOS keeps the sign-in when an app is deleted and a sync can come before
+      anybody signs in. The server now keeps the private flag, takes a change to it,
+      and refuses to delete an own-plans calendar. An install
+      whose create went out under a minted id keeps that id, so the owner's account will
+      get one more on its next fresh install, and dev still holds the three un-flagged
+      ones from before: delete those by hand.
+- [x] **Anybody could become an owner of a calendar by repeating its create.** Found
+      while fixing the one above. `PUT /v1/calendars/{id}` wrote an owner's membership for
+      whoever asked. Only the person who made the calendar may repeat it now, and an
+      own-plans id is refused unless it is the caller's own.
+- [x] **"Show my code, or invite someone" reads as two things and is one.** Now two
+      links on People: "Show my code" opens the code, "Invite someone" opens the share
+      sheet. Not yet seen on a phone.
+- [x] **The Calendars list in date order.** Asked for by the owner on 5 December. One
+      list: earlier above, later below, opening centred on the trip under way; a calendar
+      with no dates sits at today (`calendarTimeline` in core). Private calendars have a
+      badge in place of their own section. Not yet seen on a phone.
 
 Wrong or lost data:
 
