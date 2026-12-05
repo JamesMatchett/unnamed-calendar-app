@@ -8,7 +8,7 @@ import { cachedPicture, fetchPicture } from "@/lib/pictures";
 import { radius, space, type, useTheme } from "@/theme";
 
 /**
- * A calendar's cover.
+ * A calendar's cover, or an event's photo.
  *
  * Sits above the title rather than behind it: text over an arbitrary photograph
  * needs a scrim and still fails on some images, and a calendar's name is the one
@@ -19,6 +19,7 @@ export function Cover({
   height = 150,
   radiusSize = radius.md,
   fallback = null,
+  eventId,
 }: {
   value: string | null | undefined;
   height?: number;
@@ -29,13 +30,19 @@ export function Cover({
    * way to choose another.
    */
   fallback?: ReactNode;
+  /**
+   * The event whose photo this is. An uploaded picture is fetched by asking
+   * what a calendar or an event shows now (§3.4), so a photo drawn without
+   * its event is asked for as the calendar's cover and does not come.
+   */
+  eventId?: string;
 }) {
   const t = useTheme();
   // Which value failed, rather than a flag, so choosing another picture is not
   // hidden by the last one's failure.
   const [failed, setFailed] = useState<string | null>(null);
   const uploaded = typeof value === "string" && looksLikePictureRef(value);
-  const fetched = useUploadedPicture(uploaded ? value : null);
+  const fetched = useUploadedPicture(uploaded ? value : null, eventId);
 
   // An uploaded picture this phone is still fetching. Its space is held, so
   // the screen does not jump when it lands; a picture that turns out not to
@@ -83,7 +90,7 @@ export function Cover({
  * file's address once it is here. Read from the cache first and in the same
  * render, so a cover this phone already holds never shows as loading.
  */
-function useUploadedPicture(ref: string | null): string | null | undefined {
+function useUploadedPicture(ref: string | null, eventId?: string): string | null | undefined {
   const [state, setState] = useState<{ ref: string | null; uri: string | null | undefined }>(() => ({
     ref,
     uri: ref === null ? null : (cachedPicture(ref) ?? undefined),
@@ -98,13 +105,13 @@ function useUploadedPicture(ref: string | null): string | null | undefined {
     }
     let current = true;
     setState({ ref, uri: undefined });
-    void fetchPicture(ref).then((uri) => {
+    void fetchPicture(ref, eventId).then((uri) => {
       if (current) setState({ ref, uri });
     });
     return () => {
       current = false;
     };
-  }, [ref]);
+  }, [ref, eventId]);
 
   if (ref === null) return null;
   // The state still describes the last reference for one render after a change.

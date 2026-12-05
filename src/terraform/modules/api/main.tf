@@ -302,6 +302,8 @@ resource "aws_apigatewayv2_route" "authenticated" {
     "PUT /v1/calendars/{calendarId}/events/{eventId}",
     "PATCH /v1/calendars/{calendarId}/events/{eventId}",
     "DELETE /v1/calendars/{calendarId}/events/{eventId}",
+    "POST /v1/calendars/{calendarId}/events/{eventId}/photo",
+    "GET /v1/calendars/{calendarId}/events/{eventId}/photo",
     "PUT /v1/calendars/{calendarId}/events/{eventId}/rsvp",
     "DELETE /v1/calendars/{calendarId}/events/{eventId}/rsvp",
     "PUT /v1/calendars/{calendarId}/events/{eventId}/rsvp/ticket",

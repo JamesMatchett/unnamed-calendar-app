@@ -1,6 +1,6 @@
 /**
- * Uploaded pictures (§3.4): a calendar's cover, kept where only its members
- * can reach it.
+ * Uploaded pictures (§3.4): a calendar's cover and an event's photo, kept
+ * where only the calendar's members can reach them.
  *
  * THE BYTES NEVER PASS THROUGH HERE. The phone asks for somewhere to send a
  * picture and is handed a form that S3 itself will accept, once, for one key,
@@ -34,12 +34,28 @@
  * a link only for an active member of the calendar, and only for the picture
  * that calendar currently shows. A picture uploaded and never set, or one that
  * has been replaced, has no route to it at all.
+ *
+ * AN EVENT'S PHOTO IS THE SAME THING WITH ONE MORE NAME IN THE PATH. It lands
+ * in the same two folders, under the same kind of reference, and is checked by
+ * the same code when the event is edited to show it. What differs is who may
+ * send one (whoever may edit that event, not only an owner) and which item is
+ * asked what it shows now (the event, not the calendar).
  */
 
-import type { CalendarId, PictureRef, PictureType, UserId } from "@calder/core";
+import type {
+  CalendarId,
+  EventId,
+  EventItem,
+  PictureRef,
+  PictureType,
+  UserId,
+} from "@calder/core";
 import {
   PICTURE_MAX_BYTES,
   PICTURE_TYPES,
+  SK,
+  calendarPk,
+  canEditEventDirectly,
   isOwner,
   isPictureType,
   incomingPictureKey,
@@ -51,6 +67,7 @@ import {
   ulid,
 } from "@calder/core";
 import type { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
+import { GetCommand } from "@aws-sdk/lib-dynamodb";
 import {
   CopyObjectCommand,
   DeleteObjectCommand,
@@ -177,7 +194,7 @@ export const s3Pictures: PictureStore = {
 export type UploadStarted =
   | {
       readonly ok: true;
-      /** What the calendar's cover is set to once the file has been sent. */
+      /** What the cover, or the event's photo, is set to once the file has been sent. */
       readonly ref: string;
       readonly upload: { readonly url: string; readonly fields: Record<string, string> };
       readonly maxBytes: number;
@@ -208,6 +225,70 @@ export async function startCoverUpload(
     return { ok: false, status: 403, detail: "only an owner may change the cover" };
   }
 
+  return signUpload(calendarId, request, pictures);
+}
+
+/**
+ * Somewhere to send a photo for this event.
+ *
+ * For whoever may edit the event: the person who added it, or an owner. It is
+ * the rule the edit itself applies, asked here first so that somebody who
+ * could never set the photo is not handed room in the bucket to fill. The
+ * event has to exist, so a photo picked while creating one is sent after the
+ * create has landed.
+ *
+ * As for a cover, nothing changes here. The reference means nothing until an
+ * edit sets it as the event's photo.
+ */
+export async function startEventPhotoUpload(
+  table: string,
+  calendarId: CalendarId,
+  eventId: EventId,
+  actor: UserId,
+  request: { readonly contentType?: unknown; readonly size?: unknown },
+  pictures: PictureStore = s3Pictures,
+  db: DynamoDBDocumentClient = client(),
+): Promise<UploadStarted> {
+  const access = await accessTo(table, calendarId, actor, db);
+  if (!access.ok) return { ok: false, status: 404, detail: access.detail };
+
+  const event = await eventOf(table, calendarId, eventId, db);
+  if (event === undefined) return { ok: false, status: 404, detail: "no such event" };
+  if (!canEditEventDirectly(event, access.membership)) {
+    return {
+      ok: false,
+      status: 403,
+      detail: "only the author or an owner may change this event's photo",
+    };
+  }
+
+  return signUpload(calendarId, request, pictures);
+}
+
+async function eventOf(
+  table: string,
+  calendarId: CalendarId,
+  eventId: EventId,
+  db: DynamoDBDocumentClient,
+): Promise<EventItem | undefined> {
+  const got = await db.send(
+    new GetCommand({ TableName: table, Key: { PK: calendarPk(calendarId), SK: SK.event(eventId) } }),
+  );
+  return got.Item as EventItem | undefined;
+}
+
+/**
+ * Check what the sender says they will send, and sign a form for it.
+ *
+ * Who is asking has been settled by the caller. The reference names the
+ * calendar and nothing narrower, so a cover and an event's photo are the same
+ * kind of thing in the bucket and are told apart only by what points at them.
+ */
+async function signUpload(
+  calendarId: CalendarId,
+  request: { readonly contentType?: unknown; readonly size?: unknown },
+  pictures: PictureStore,
+): Promise<UploadStarted> {
   const { contentType, size } = request;
   if (!isPictureType(contentType)) {
     return { ok: false, status: 400, detail: "a picture must be a JPEG, a PNG or a WebP" };
@@ -239,7 +320,13 @@ export async function startCoverUpload(
  * the incoming file goes either way.
  *
  * After this returns ok, the picture is at pictureKey(ref) and nothing points
- * at it yet. A caller that then fails to set it as the cover must remove it.
+ * at it yet. A caller that then fails to set it, as a cover or as an event's
+ * photo, must remove it.
+ *
+ * Because the incoming file goes, a reference can be taken in once. That is
+ * what keeps one picture to one owner: a reference already shown by a calendar
+ * or an event cannot be set on another, so removing a picture when the thing
+ * showing it moves on never takes it from something else.
  */
 export async function acceptUpload(
   ref: PictureRef,
@@ -249,14 +336,14 @@ export async function acceptUpload(
   const key = pictureKey(ref);
 
   if (!(await pictures.copy(incoming, key))) {
-    return { ok: false, detail: "no picture has been uploaded for that cover" };
+    return { ok: false, detail: "no picture has been uploaded for that reference" };
   }
   await pictures.remove(incoming).catch(() => undefined);
 
   const found = await pictures.peek(key);
   const problem =
     found === null
-      ? "no picture has been uploaded for that cover"
+      ? "no picture has been uploaded for that reference"
       : found.size > PICTURE_MAX_BYTES
         ? "that picture is too large"
         : sniffPictureType(found.head) !== pictureRefType(ref)
@@ -268,7 +355,7 @@ export async function acceptUpload(
   return { ok: false, detail: problem };
 }
 
-export type CoverLink =
+export type PictureLink =
   | { readonly ok: true; readonly ref: string; readonly url: string; readonly expiresIn: number }
   | { readonly ok: false; readonly status: 404; readonly detail: string };
 
@@ -290,7 +377,7 @@ export async function coverLink(
   actor: UserId,
   pictures: PictureStore = s3Pictures,
   db: DynamoDBDocumentClient = client(),
-): Promise<CoverLink> {
+): Promise<PictureLink> {
   const access = await accessTo(table, calendarId, actor, db);
   if (!access.ok) return { ok: false, status: 404, detail: access.detail };
 
@@ -300,6 +387,37 @@ export async function coverLink(
   // stored it: this is the line that decides whose pictures a member can see.
   if (value === undefined || ref === null || ref.calendarId !== calendarId) {
     return { ok: false, status: 404, detail: "this calendar's cover is not an uploaded picture" };
+  }
+
+  const url = await pictures.downloadLink(pictureKey(ref), pictureRefType(ref));
+  return { ok: true, ref: value, url, expiresIn: LINK_SECONDS };
+}
+
+/**
+ * A short-lived link to this event's photo, for somebody in its calendar.
+ *
+ * The same rule as coverLink, asked of the event: an active member, and only
+ * the picture the event shows now. The event is named and the picture is not,
+ * so a photo that has been replaced or removed has no route to it.
+ */
+export async function eventPhotoLink(
+  table: string,
+  calendarId: CalendarId,
+  eventId: EventId,
+  actor: UserId,
+  pictures: PictureStore = s3Pictures,
+  db: DynamoDBDocumentClient = client(),
+): Promise<PictureLink> {
+  const access = await accessTo(table, calendarId, actor, db);
+  if (!access.ok) return { ok: false, status: 404, detail: access.detail };
+
+  const event = await eventOf(table, calendarId, eventId, db);
+  const value = event?.imageKey;
+  const ref = parsePictureRef(value);
+  // Checked again here and not trusted from the edit that stored it, as for a
+  // cover: this is the line that decides whose pictures a member can see.
+  if (value === undefined || ref === null || ref.calendarId !== calendarId) {
+    return { ok: false, status: 404, detail: "this event's photo is not an uploaded picture" };
   }
 
   const url = await pictures.downloadLink(pictureKey(ref), pictureRefType(ref));

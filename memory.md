@@ -234,8 +234,8 @@ Found on the first phone run, 5 December:
       request. To finish: check with a second account that another member sees the cover
       and a non-member is refused (that is only tested against a fake bucket). Build
       0.1.0 (2) does not count for any of this: it was built from a folder that had not
-      been pulled, so it was build 1's code again. Left out: event photos and the profile picture still stay on the phone
-      that picked them; pictures of a deleted calendar are not removed from the bucket; a
+      been pulled, so it was build 1's code again. Left out: the profile picture still stays on the phone
+      that picked it (event photos are uploaded now, see below); pictures of a deleted calendar are not removed from the bucket; a
       replaced cover's copy stays in the phone's cache folder until iOS clears it.
 - [ ] **A deleted calendar's id can be used again once its META item has expired.** Found
       while reviewing the upload, not caused by it. `createCalendar` is a conditional put
@@ -307,9 +307,24 @@ Found on the first phone run, 5 December:
       edit screen shows a "Picture not found. Choose another" box to tap, where it
       drew nothing and left only "Remove picture". Seen on the simulator, with a
       path under a folder that no longer exists. Not on a phone yet.
-- [ ] **Event photos and the profile picture stay on the phone that chose them.**
-      Nobody else in the calendar sees an event's photo, and it does not survive a
-      reinstall or a new phone. The fix is to upload them the way covers are (§3.4).
+- [ ] **An event's photo is uploaded, for every member of the calendar to see. Written
+      and tested, not yet on dev or on a phone.** It goes the way a cover does (§3.4,
+      decision 47): whoever may edit the event (the person who added it, or an owner)
+      may set its photo, the reference is kept on the event as `imageKey`, and any
+      member of the calendar is handed a five-minute link to it. A picked photo shows
+      at once, goes up on the next sync after the event exists on the server, and
+      survives a reinstall from then on. Replacing or removing a photo, or deleting the
+      event, removes the old picture from the bucket. Photos picked under builds 1 to 4
+      go up by themselves the first time the new build syncs, if the file is still on
+      the phone. Checked by tests against a real table and a bucket made of a Map. To
+      finish: two new routes need the API's Terraform applying (CI does it on a merge to
+      main), then pick a photo on the simulator against dev and look for it under
+      `cal/`, and see it with a second account, which no calendar on dev has yet.
+- [ ] **The profile picture stays on the phone that chose it.** It does not survive a
+      reinstall or a new phone, and nobody else sees it. It was left out of the event
+      photo work on purpose: it belongs to an account, not a calendar, so "members of
+      the calendar" does not say who may see it. The likely answer is anybody who
+      shares a calendar with the person, which needs its own route and its own folder.
 - [ ] **Holding more than one ticket.** Asked for by the owner on 5 December. Press and
       hold "Got one" on an event that needs tickets: how many you have, whether one is
       yours, and which members the others are for; whatever is left is a spare. Kept on
@@ -340,9 +355,8 @@ Wrong or lost data:
 - [ ] **With the app open, other people's changes never arrive.** Sync runs on open, on
       return and after a local write only. Add a poll of about 30 seconds while active
       (`src/apps/mobile/src/lib/useServerSync.ts`).
-- [ ] **Event photos are never sent at all.** They stay on the phone that picked them.
-      Hide the event photo control, say pictures stay on your phone, or upload them the
-      way covers are now (§3.4). Covers themselves are dealt with above.
+- [x] **Event photos are never sent at all.** They are uploaded the way covers are
+      (§3.4); see "An event's photo is uploaded" above for what is left to check.
 
 False statements on screen:
 
@@ -385,7 +399,8 @@ Unverified, from the two areas not yet re-checked (treat as leads, check before 
 - [ ] No pull-to-refresh on the Calendars tab, a calendar or an event; first-run Agenda has
       no add button.
 - [ ] The sign-in screen shows Google and email buttons when `/v1/config` has not answered.
-- [ ] Profile picture and the profile privacy switches are stored only on the phone.
+- [ ] Profile picture and the profile privacy switches are stored only on the phone
+      (event photos no longer are).
 
 ### T3. So that a tester's problem reaches you
 

@@ -192,7 +192,7 @@ export default function EventScreen() {
         }}
       />
       <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.lg }}>
-        <Cover value={event.image_key} height={140} />
+        <Cover value={event.image_key} eventId={event.event_id} height={140} />
 
         <View style={{ gap: space.xs }}>
           <Text

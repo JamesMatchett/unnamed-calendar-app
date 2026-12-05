@@ -33,7 +33,12 @@ import {
 } from "./calendars.js";
 import { createEvent, deleteEvent, editEvent, type EventEdit, type NewEvent } from "./events.js";
 import { removeMember } from "./members.js";
-import { coverLink, startCoverUpload } from "./pictures.js";
+import {
+  coverLink,
+  eventPhotoLink,
+  startCoverUpload,
+  startEventPhotoUpload,
+} from "./pictures.js";
 import { getProfile, putProfile } from "./profile.js";
 import { clearRsvp, putRsvp, setTicket } from "./rsvps.js";
 
@@ -56,7 +61,13 @@ export { accessTo } from "./access.js";
 export { createCalendar, deleteCalendar, editCalendar, listCalendars } from "./calendars.js";
 export { createEvent, deleteEvent, editEvent } from "./events.js";
 export { removeMember } from "./members.js";
-export { acceptUpload, coverLink, startCoverUpload } from "./pictures.js";
+export {
+  acceptUpload,
+  coverLink,
+  eventPhotoLink,
+  startCoverUpload,
+  startEventPhotoUpload,
+} from "./pictures.js";
 export { getProfile, putProfile } from "./profile.js";
 export { clearRsvp, putRsvp, setTicket } from "./rsvps.js";
 export { changesSince } from "./changes.js";
@@ -506,6 +517,48 @@ export async function route(
       const result = await deleteEvent(env("CALDER_TABLE"), ids.calendarId, ids.eventId, who.userId);
       if (result.ok) return json(200, { deleted: true });
       return refused(result.status, result.detail);
+    }
+
+    // --- event photos (§3.4) -----------------------------------------------
+    //
+    // The cover's two routes again, one level down. The photo itself is set by
+    // the PATCH above, which is where what was sent is checked.
+
+    case "POST /v1/calendars/{calendarId}/events/{eventId}/photo": {
+      const who = caller(event);
+      if (!who.ok) return who.result;
+      const ids = eventPath(event);
+      if (!ids.ok) return ids.result;
+      const parsed = parseBody(event.body);
+      if (!parsed.ok) return refused(400, parsed.detail);
+
+      const result = await startEventPhotoUpload(
+        env("CALDER_TABLE"),
+        ids.calendarId,
+        ids.eventId,
+        who.userId,
+        parsed.value,
+      );
+      if (!result.ok) return refused(result.status, result.detail);
+      return json(201, { ref: result.ref, upload: result.upload, maxBytes: result.maxBytes });
+    }
+
+    case "GET /v1/calendars/{calendarId}/events/{eventId}/photo": {
+      const who = caller(event);
+      if (!who.ok) return who.result;
+      const ids = eventPath(event);
+      if (!ids.ok) return ids.result;
+
+      const result = await eventPhotoLink(
+        env("CALDER_TABLE"),
+        ids.calendarId,
+        ids.eventId,
+        who.userId,
+      );
+      // One 404 for "not a member", "no such event" and "no photo", so the
+      // answer says nothing about a calendar to somebody outside it.
+      if (!result.ok) return json(404, { error: "not_found" });
+      return json(200, { ref: result.ref, url: result.url, expiresIn: result.expiresIn });
     }
 
     // --- rsvps -------------------------------------------------------------
