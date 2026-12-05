@@ -227,12 +227,16 @@ export function AddEventButton() {
                         <Text style={{ ...type.body, color: t.color.text }}>
                           {p.display_name}
                         </Text>
-                        <Text style={{ ...type.caption, color: t.color.textMuted }}>
-                          &{p.handle}
-                          {/* Said here, where they are picked, so an invite
-                              that goes nowhere is not a surprise later. */}
-                          {p.example ? " · Example, stays on this phone" : ""}
-                        </Text>
+                        {/* Somebody added by their handle alone is named by
+                            it, and saying it twice tells nobody anything. */}
+                        {p.display_name === `&${p.handle}` ? null : (
+                          <Text style={{ ...type.caption, color: t.color.textMuted }}>
+                            &{p.handle}
+                            {/* Said here, where they are picked, so an invite
+                                that goes nowhere is not a surprise later. */}
+                            {p.example ? " · Example, stays on this phone" : ""}
+                          </Text>
+                        )}
                       </View>
                       <Ionicons
                         name={picked ? "checkmark-circle" : "ellipse-outline"}

@@ -342,7 +342,7 @@ export default function NewEventScreen() {
   ];
 
   const guestNames = invitable.filter((p) => guestIds.includes(p.user_id));
-  const guestList = listOfNames(guestNames.map((g) => firstName(g.display_name)));
+  const guestFirstNames = guestNames.map((g) => firstName(g.display_name));
 
   const submit = () => {
     const effectiveTime = precision === "datetime" ? (time ?? "19:00") : "12:00";
@@ -412,9 +412,9 @@ export default function NewEventScreen() {
           <Card style={{ flexDirection: "row", alignItems: "center", gap: space.md }}>
             <Ionicons name="paper-plane-outline" size={18} color={t.color.accent} />
             <Text style={{ ...type.caption, flex: 1, color: t.color.text }}>
-              A one-off event for you and {guestList}. It goes in none of your
-              calendars. Each of them finds the invite under People, and it
-              goes in their agenda when they say yes.
+              A one-off event for {listOfNames(["you", ...guestFirstNames])}.
+              It goes in none of your calendars. Whoever you invite finds it
+              under People, and it goes in their agenda when they say yes.
             </Text>
           </Card>
         ) : null}
@@ -754,7 +754,7 @@ export default function NewEventScreen() {
           label={
             oneOff
               ? guestNames.length === 1
-                ? `Invite ${guestList}`
+                ? `Invite ${listOfNames(guestFirstNames)}`
                 : `Invite ${guestNames.length} people`
               : invite
                 ? `Send to ${withName ?? "them"}`

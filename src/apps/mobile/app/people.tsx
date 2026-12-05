@@ -23,7 +23,7 @@ import {
   sendFriendRequest,
   serverInviteCalendar,
 } from "@/db/repo";
-import { formatDateRange, formatEventTime } from "@/lib/format";
+import { formatDateRange, formatDayShort, formatEventTime } from "@/lib/format";
 import { answerWaitingInvite } from "@/lib/invites";
 import { shareMyLink } from "@/lib/share";
 import { useQuery } from "@/lib/useQuery";
@@ -135,6 +135,9 @@ export default function PeopleScreen() {
                 </Text>
                 <Muted>
                   {inv.from_name} asked you ·{" "}
+                  {/* The day as well as the time: this card is all somebody
+                      has to go on when they say yes or no. */}
+                  {formatDayShort(inv.local_wall.slice(0, 10), "UTC")} ·{" "}
                   {formatEventTime({
                     startUtc: inv.start_utc,
                     endUtc: inv.end_utc ?? undefined,
