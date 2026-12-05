@@ -1162,21 +1162,19 @@ export function getInviteLink(calendarId: string): InviteLinkRow | null {
 }
 
 /**
- * One live link per calendar. Rotating replaces the token, which revokes every
- * copy already shared — the reason §7.1 chose a single rotating link over
- * per-person tokens.
+ * Keep the link the server gave. One live link per calendar (§7.1), and the
+ * server is where it is made and replaced: a token minted on this phone would
+ * be a link nobody else's phone could follow. This table is only this phone's
+ * copy, so the code can be drawn at once the next time the screen is opened.
  */
-export function rotateInviteLink(calendarId: string): InviteLinkRow {
-  const token = ulid().toLowerCase();
-  const now = new Date().toISOString();
+export function saveInviteLink(calendarId: string, link: InviteLinkRow): void {
   getDb().runSync(
-    `INSERT INTO invite_links (calendar_id, token, created_at, uses) VALUES (?,?,?,0)
+    `INSERT INTO invite_links (calendar_id, token, created_at, uses) VALUES (?,?,?,?)
      ON CONFLICT (calendar_id)
-     DO UPDATE SET token = excluded.token, created_at = excluded.created_at, uses = 0`,
-    [calendarId, token, now],
+     DO UPDATE SET token = excluded.token, created_at = excluded.created_at, uses = excluded.uses`,
+    [calendarId, link.token, link.created_at, link.uses],
   );
   notifyChanged();
-  return { token, created_at: now, uses: 0 };
 }
 
 // --- creating events (§3.5) ------------------------------------------------
@@ -1399,128 +1397,6 @@ export function setMyTickets(
   notifyChanged();
 }
 
-// --- joining by link (§7.1, §3.5) ------------------------------------------
-
-export interface InvitePreview {
-  calendarId: string;
-  name: string;
-  mode: "bounded" | "continuous";
-  startDate: string | null;
-  endDate: string | null;
-  eventCount: number;
-  memberCount: number;
-  invitedByName: string;
-  alreadyMember: boolean;
-  requestPending: boolean;
-  requiresApproval: boolean;
-}
-
-/**
- * What a person sees before signing in or joining.
- *
- * Returns COUNTS ONLY. Never member names, never event titles: an invite link is
- * a bearer token that gets forwarded and screenshotted, so anything this returns
- * should be safe in the hands of a stranger (§3.5).
- *
- * In production this is the one unauthenticated route in the system.
- */
-export function previewInvite(token: string): InvitePreview | null {
-  const db = getDb();
-
-  const link = db.getFirstSync<{ calendar_id: string; created_at: string }>(
-    "SELECT calendar_id, created_at FROM invite_links WHERE token = ?",
-    [token],
-  );
-  if (!link) return null;
-
-  const calendar = getCalendar(link.calendar_id);
-  if (!calendar || calendar.status !== "active") return null;
-
-  const counts = db.getFirstSync<{ events: number; members: number }>(
-    `SELECT
-       (SELECT COUNT(*) FROM events WHERE calendar_id = ? AND status = 'active') AS events,
-       (SELECT COUNT(*) FROM members WHERE calendar_id = ? AND status = 'active') AS members`,
-    [link.calendar_id, link.calendar_id],
-  );
-
-  const owner = db.getFirstSync<{ display_name: string }>(
-    `SELECT display_name FROM members
-      WHERE calendar_id = ? AND role = 'owner' AND status = 'active'
-      ORDER BY joined_at LIMIT 1`,
-    [link.calendar_id],
-  );
-
-  const mine = myMembership(link.calendar_id);
-  const pending = db.getFirstSync<{ n: number }>(
-    "SELECT COUNT(*) AS n FROM join_requests WHERE calendar_id = ? AND user_id = ?",
-    [link.calendar_id, CURRENT_USER_ID],
-  );
-
-  return {
-    calendarId: link.calendar_id,
-    name: calendar.name,
-    mode: calendar.mode,
-    startDate: calendar.start_date,
-    endDate: calendar.end_date,
-    eventCount: counts?.events ?? 0,
-    memberCount: counts?.members ?? 0,
-    invitedByName: owner?.display_name ?? "Someone",
-    alreadyMember: mine?.status === "active",
-    requestPending: (pending?.n ?? 0) > 0,
-    requiresApproval: calendar.require_approval === 1,
-  };
-}
-
-export type JoinOutcome = "joined" | "requested" | "already";
-
-/**
- * Every joiner is approved when the calendar says so, with no exceptions, and a
- * previously removed person is forced through approval whatever the calendar
- * says (§7.1, §8.4).
- */
-export function joinByToken(token: string): JoinOutcome | null {
-  const db = getDb();
-  const preview = previewInvite(token);
-  if (!preview) return null;
-  if (preview.alreadyMember) return "already";
-
-  const prior = db.getFirstSync<{ status: string; was_removed: number }>(
-    "SELECT status FROM members WHERE calendar_id = ? AND user_id = ?",
-    [preview.calendarId, CURRENT_USER_ID],
-  );
-  const wasRemoved = prior?.status === "removed";
-  const now = new Date().toISOString();
-
-  if (preview.requiresApproval || wasRemoved) {
-    db.runSync(
-      `INSERT INTO join_requests (calendar_id, user_id, display_name, requested_at, via_token, previously_removed)
-       VALUES (?,?,?,?,?,?)
-       ON CONFLICT (calendar_id, user_id) DO NOTHING`,
-      [
-        preview.calendarId,
-        CURRENT_USER_ID,
-        getProfile().displayName,
-        now,
-        token,
-        wasRemoved ? 1 : 0,
-      ],
-    );
-    notifyChanged();
-    return "requested";
-  }
-
-  db.runSync(
-    `INSERT INTO members (calendar_id, user_id, role, status, display_name, joined_at)
-     VALUES (?,?, 'member', 'active', ?, ?)
-     ON CONFLICT (calendar_id, user_id)
-     DO UPDATE SET status = 'active', joined_at = excluded.joined_at`,
-    [preview.calendarId, CURRENT_USER_ID, getProfile().displayName, now],
-  );
-  db.runSync("UPDATE invite_links SET uses = uses + 1 WHERE token = ?", [token]);
-  notifyChanged();
-  return "joined";
-}
-
 // --- approving joiners (§7.1) ----------------------------------------------
 
 export interface JoinRequestRow {
@@ -1539,6 +1415,22 @@ export function listJoinRequests(calendarId: string): JoinRequestRow[] {
   );
 }
 
+/**
+ * Let somebody in, or turn them away.
+ *
+ * Queued like every other write. The request goes from this phone at once.
+ * The member does not appear at once: the server's answer to the write is the
+ * membership, and that is what adds them, a moment later when there is a
+ * connection. Adding them here first would leave somebody in the list whom
+ * the server had refused, with nothing in the feed to take them out again.
+ *
+ * One queue row per person, so changing your mind before it is sent sends
+ * only the last answer.
+ *
+ * A calendar that has never synced can only be holding a request from the
+ * example data, since real ones arrive through the feed. Those are answered
+ * on this phone alone, as they always were, and nothing is sent.
+ */
 export function answerJoinRequest(
   calendarId: string,
   userId: string,
@@ -1551,18 +1443,40 @@ export function answerJoinRequest(
   );
   if (!request) return;
 
+  const synced =
+    (db.getFirstSync<{ last_seq: number }>(
+      "SELECT last_seq FROM calendars WHERE calendar_id = ?",
+      [calendarId],
+    )?.last_seq ?? 0) > 0;
+  const now = new Date().toISOString();
+
   db.withTransactionSync(() => {
     db.runSync(
       "DELETE FROM join_requests WHERE calendar_id = ? AND user_id = ?",
       [calendarId, userId],
     );
-    if (approve) {
+    if (synced) {
+      db.runSync(
+        `INSERT OR REPLACE INTO mutation_queue (mutation_id, calendar_id, method, path, body, queued_at)
+         VALUES (?,?,?,?,?,?)`,
+        [
+          `join-answer:${calendarId}:${userId}`,
+          calendarId,
+          approve ? "PUT" : "DELETE",
+          approve
+            ? `/v1/calendars/${calendarId}/members/${userId}`
+            : `/v1/calendars/${calendarId}/join-requests/${userId}`,
+          "{}",
+          now,
+        ],
+      );
+    } else if (approve) {
       db.runSync(
         `INSERT INTO members (calendar_id, user_id, role, status, display_name, joined_at)
          VALUES (?,?, 'member', 'active', ?, ?)
          ON CONFLICT (calendar_id, user_id)
          DO UPDATE SET status = 'active'`,
-        [calendarId, userId, request.display_name, new Date().toISOString()],
+        [calendarId, userId, request.display_name, now],
       );
     }
   });

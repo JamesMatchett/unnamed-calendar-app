@@ -32,6 +32,14 @@ import {
   type NewCalendar,
 } from "./calendars.js";
 import { createEvent, deleteEvent, editEvent, type EventEdit, type NewEvent } from "./events.js";
+import {
+  approveJoin,
+  declineJoin,
+  inviteLink,
+  joinByInvite,
+  previewInvite,
+  replaceInviteLink,
+} from "./invites.js";
 import { removeMember } from "./members.js";
 import {
   coverLink,
@@ -60,6 +68,15 @@ export { UID_CLAIM, resolveUserId, useClient } from "./identity.js";
 export { accessTo } from "./access.js";
 export { createCalendar, deleteCalendar, editCalendar, listCalendars } from "./calendars.js";
 export { createEvent, deleteEvent, editEvent } from "./events.js";
+export {
+  approveJoin,
+  declineJoin,
+  inviteIdOf,
+  inviteLink,
+  joinByInvite,
+  previewInvite,
+  replaceInviteLink,
+} from "./invites.js";
 export { removeMember } from "./members.js";
 export {
   acceptUpload,
@@ -147,7 +164,19 @@ const ERROR_NAMES: Record<number, string> = {
   410: "gone",
 };
 
+/**
+ * A refusal, with the reason, except for a 404.
+ *
+ * A 404 is what somebody who is not in a calendar gets, and the reasons for
+ * one say exactly what the status was chosen to hide: "no such calendar"
+ * against "not a member" tells a stranger whether an id is real (see
+ * accessTo). So the reason for a 404 goes to the log and not to the caller.
+ */
 function refused(status: number, detail: string): HttpResult {
+  if (status === 404) {
+    console.info(JSON.stringify({ refused: 404, detail }));
+    return json(404, { error: "not_found" });
+  }
   return json(status, { error: ERROR_NAMES[status] ?? "error", detail });
 }
 
@@ -453,6 +482,109 @@ export async function route(
         iso,
       );
       if (result.ok) return json(200, { membership: result.membership });
+      return refused(result.status, result.detail);
+    }
+
+    // --- invites and joining (§7.1, decision 49) ------------------------------
+    //
+    // The link's token is in a body in every one of these and never in a
+    // path: paths are what access logs keep, and the token is what lets a
+    // stranger ask to come in.
+
+    // The calendar's link, made if it has none. PUT, because asking twice
+    // gives the same link.
+    case "PUT /v1/calendars/{calendarId}/invite":
+    // A new link in place of the old one. POST, because each call makes one.
+    case "POST /v1/calendars/{calendarId}/invite": {
+      const who = caller(event);
+      if (!who.ok) return who.result;
+      const calendarId = event.pathParameters?.["calendarId"];
+      if (calendarId === undefined || calendarId === "") {
+        return refused(400, "no calendar id in the path");
+      }
+      const replace = event.routeKey.startsWith("POST");
+      const result = await (replace ? replaceInviteLink : inviteLink)(
+        env("CALDER_TABLE"),
+        calendarId as CalendarId,
+        who.userId,
+        iso,
+      );
+      if (result.ok) return json(result.made ? 201 : 200, { link: result.link });
+      return refused(result.status, result.detail);
+    }
+
+    // What a link is for, said to somebody who is not in the calendar yet.
+    case "POST /v1/invites/preview": {
+      const who = caller(event);
+      if (!who.ok) return who.result;
+      const parsed = parseBody(event.body);
+      if (!parsed.ok) return refused(400, parsed.detail);
+
+      const result = await previewInvite(env("CALDER_TABLE"), parsed.value["token"], who.userId);
+      // One 404 whatever was wrong with it: see resolve in invites.ts.
+      if (!result.ok) return json(404, { error: "not_found" });
+      return json(200, { invite: result.invite });
+    }
+
+    // Use a link: come in, or ask to.
+    case "POST /v1/invites/join": {
+      const who = caller(event);
+      if (!who.ok) return who.result;
+      const parsed = parseBody(event.body);
+      if (!parsed.ok) return refused(400, parsed.detail);
+
+      const result = await joinByInvite(
+        env("CALDER_TABLE"),
+        parsed.value["token"],
+        who.userId,
+        who.displayName,
+        iso,
+      );
+      if (!result.ok) return json(404, { error: "not_found" });
+      if (result.outcome === "requested") return json(200, { outcome: result.outcome });
+      return json(200, {
+        outcome: result.outcome,
+        calendar: result.calendar,
+        membership: result.membership,
+      });
+    }
+
+    // An owner lets in somebody who asked.
+    case "PUT /v1/calendars/{calendarId}/members/{userId}": {
+      const who = caller(event);
+      if (!who.ok) return who.result;
+      const calendarId = event.pathParameters?.["calendarId"];
+      const userId = event.pathParameters?.["userId"];
+      if (calendarId === undefined || calendarId === "" || userId === undefined || userId === "") {
+        return refused(400, "the path needs a calendar id and a user id");
+      }
+      const result = await approveJoin(
+        env("CALDER_TABLE"),
+        calendarId as CalendarId,
+        who.userId,
+        userId as UserId,
+        iso,
+      );
+      if (result.ok) return json(200, { membership: result.membership });
+      return refused(result.status, result.detail);
+    }
+
+    // An owner turns them away.
+    case "DELETE /v1/calendars/{calendarId}/join-requests/{userId}": {
+      const who = caller(event);
+      if (!who.ok) return who.result;
+      const calendarId = event.pathParameters?.["calendarId"];
+      const userId = event.pathParameters?.["userId"];
+      if (calendarId === undefined || calendarId === "" || userId === undefined || userId === "") {
+        return refused(400, "the path needs a calendar id and a user id");
+      }
+      const result = await declineJoin(
+        env("CALDER_TABLE"),
+        calendarId as CalendarId,
+        who.userId,
+        userId as UserId,
+      );
+      if (result.ok) return json(200, { declined: true });
       return refused(result.status, result.detail);
     }
 

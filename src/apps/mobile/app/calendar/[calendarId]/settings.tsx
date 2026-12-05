@@ -30,7 +30,6 @@ import {
   listSentInvites,
   myAvailability,
   myMembership,
-  rotateInviteLink,
   searchPeople,
   setMemberRole,
   setMemberStatus,
@@ -40,6 +39,7 @@ import {
 import { syncNow } from "@/db/sync";
 import { CURRENT_USER_ID, OWN_PLANS_ID } from "@/db/seed";
 import { formatClock } from "@/lib/format";
+import { fetchInviteLink, linkProblem } from "@/lib/invites";
 import { pickCoverImage } from "@/lib/pickImage";
 import { useQuery } from "@/lib/useQuery";
 import { radius, space, type, useTheme } from "@/theme";
@@ -795,7 +795,12 @@ function OwnerControls({
                   {
                     text: "Replace",
                     style: "destructive",
-                    onPress: () => rotateInviteLink(calendarId),
+                    onPress: () =>
+                      void fetchInviteLink(calendarId, true).then((answer) => {
+                        if (!answer.ok) {
+                          Alert.alert("The link wasn't replaced", linkProblem(answer.why));
+                        }
+                      }),
                   },
                 ],
               )

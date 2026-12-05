@@ -3,6 +3,7 @@ import type {
   CalendarItem,
   Change,
   EventItem,
+  JoinRequestItem,
   MembershipItem,
   RsvpItem,
 } from "@calder/core";
@@ -240,8 +241,33 @@ export function applyRsvp(db: SQLite.SQLiteDatabase, item: RsvpItem): void {
 }
 
 /**
+ * Somebody waiting to be let in (§7.1). Every member's phone is sent these,
+ * since the feed is the calendar's whole partition; only an owner is shown
+ * them, and only an owner's answer is accepted by the server.
+ */
+export function applyJoinRequest(db: SQLite.SQLiteDatabase, item: JoinRequestItem): void {
+  db.runSync(
+    `INSERT INTO join_requests (calendar_id, user_id, display_name, requested_at, via_token, previously_removed)
+     VALUES (?,?,?,?,?,?)
+     ON CONFLICT (calendar_id, user_id) DO UPDATE SET
+       display_name = excluded.display_name,
+       requested_at = excluded.requested_at,
+       via_token = excluded.via_token,
+       previously_removed = excluded.previously_removed`,
+    [
+      item.calendarId,
+      item.userId,
+      item.displayName ?? "",
+      item.requestedAt,
+      item.viaInviteToken ?? null,
+      flag(item.previouslyRemoved),
+    ],
+  );
+}
+
+/**
  * One item of any kind. The ones with no row here yet (suggestions,
- * availability, invites) are skipped rather than failed: the feed carries
+ * availability) are skipped rather than failed: the feed carries
  * everything in the partition, and a client should not break because the
  * server learned a new word before it did.
  */
@@ -258,6 +284,9 @@ export function applyItem(db: SQLite.SQLiteDatabase, item: AnyItem, force = fals
       return true;
     case "rsvp":
       applyRsvp(db, item);
+      return true;
+    case "joinRequest":
+      applyJoinRequest(db, item);
       return true;
     default:
       return false;
@@ -286,6 +315,13 @@ export function applyDelete(db: SQLite.SQLiteDatabase, calendarId: string, targe
     }
     case "MEMBER":
       db.runSync("DELETE FROM members WHERE calendar_id = ? AND user_id = ?", [calendarId, rest[0] ?? ""]);
+      return true;
+    case "JOINREQ":
+      // Answered, either way. Let in, they arrive as a member in the same feed.
+      db.runSync("DELETE FROM join_requests WHERE calendar_id = ? AND user_id = ?", [
+        calendarId,
+        rest[0] ?? "",
+      ]);
       return true;
     case "META":
       // The thirty days are up (§8.5). Locally the calendar was already
