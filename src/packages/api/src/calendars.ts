@@ -30,7 +30,9 @@ import {
   SK,
   calendarPk,
   daysFromNow,
+  isBackwards,
   isDeviceOnlyCover,
+  isIsoDate,
   isStorableCover,
   looksLikePictureRef,
   parsePictureRef,
@@ -292,6 +294,9 @@ export interface CalendarEdit {
   readonly requireApproval?: boolean;
   readonly coverImage?: string | null;
   readonly isPrivate?: boolean;
+  /** Both or neither, and only for a calendar that has dates. */
+  readonly startDate?: string;
+  readonly endDate?: string;
   /** The version the client believes it is editing. Required (§5.4). */
   readonly version: number;
 }
@@ -304,6 +309,8 @@ const EDITABLE = {
   requireApproval: "requireApproval",
   coverImage: "coverImageUrl",
   isPrivate: "isPrivate",
+  startDate: "startDate",
+  endDate: "endDate",
 } as const;
 
 /**
@@ -346,6 +353,28 @@ export async function editCalendar(
     ":now": now,
     ":actor": actor,
   };
+
+  // Dates are checked here and nowhere else on the way in. Both together,
+  // because one end alone can leave a calendar that ends before it starts,
+  // and the stored other end may not be the one the sender was looking at.
+  // Only for a calendar that has dates: giving an ongoing one a pair of
+  // dates would leave it ongoing with dates nothing reads.
+  if (edit.startDate !== undefined || edit.endDate !== undefined) {
+    if (access.calendar.mode !== "bounded") {
+      return { ok: false, status: 400, detail: "this calendar has no dates to change" };
+    }
+    if (
+      !isIsoDate(edit.startDate) ||
+      !isIsoDate(edit.endDate) ||
+      isBackwards({ start: edit.startDate, end: edit.endDate })
+    ) {
+      return {
+        ok: false,
+        status: 400,
+        detail: "dates must be a start and an end, both real days, the end not before the start",
+      };
+    }
+  }
 
   // A picture this edit took in. If the edit then fails, nothing points at it.
   let accepted: PictureRef | null = null;

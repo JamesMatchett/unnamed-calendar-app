@@ -852,6 +852,9 @@ export function updateCalendar(
     travelMode: TravelMode;
     coverImage: string | null;
     isPrivate: boolean;
+    /** Both together, and only for a calendar that has dates. */
+    startDate: string;
+    endDate: string;
   }>,
 ): void {
   const sets: string[] = [];
@@ -889,6 +892,10 @@ export function updateCalendar(
     sets.push("is_private = ?");
     args.push(patch.isPrivate ? 1 : 0);
   }
+  if (patch.startDate !== undefined && patch.endDate !== undefined) {
+    sets.push("start_date = ?", "end_date = ?");
+    args.push(patch.startDate, patch.endDate);
+  }
   if (sets.length === 0) return;
 
   args.push(calendarId);
@@ -919,6 +926,8 @@ function queueCalendarWrite(
     allowMemberEvents: boolean;
     coverImage: string | null;
     isPrivate: boolean;
+    startDate: string;
+    endDate: string;
   }>,
 ): void {
   const row = db.getFirstSync<{
@@ -975,6 +984,8 @@ function queueCalendarWrite(
     // The server keeps the flag now, so a change that stayed on the phone
     // would be undone by the next thing the server said about the calendar.
     "isPrivate",
+    "startDate",
+    "endDate",
   ] as const) {
     if (patch[key] !== undefined) edit[key] = patch[key];
   }

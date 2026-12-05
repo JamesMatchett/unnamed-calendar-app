@@ -279,6 +279,16 @@ Found on the first phone run, 5 December:
       was taken). Seen on the simulator: the current picker opens, one tap picks, a HEIC
       whose file held a location arrived on dev as a 1600 px JPEG with none. Not yet on a
       phone, which is where the slowness was.
+- [x] **An owner could not change a dated calendar's dates.** Reported from build 3.
+      Neither the settings screen nor the server's edit took them. Settings now has a
+      Dates section for a calendar that has dates (the create screen's two rows and
+      grid, saved with a "Save dates" link), and the edit route takes `startDate` and
+      `endDate`: both together, both real days, the end not before the start, and only
+      for a dated calendar. An ongoing calendar cannot be given dates, and a dated one
+      cannot be made ongoing. Nothing else moves with the dates: an event or an arrival
+      outside the new range stays where it was. Seen on the simulator: the section, the
+      grid, and the save being sent. Not seen: the new dates sticking, because dev's API
+      ignores them until this is merged, so the phone was handed the old ones back.
 
 Wrong or lost data:
 

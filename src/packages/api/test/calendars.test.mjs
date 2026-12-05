@@ -282,6 +282,64 @@ test("a member who is not an owner cannot change settings", async () => {
   assert.equal(refused.status, 403);
 });
 
+test("an owner can move a dated calendar's dates", async () => {
+  const dated = { ...NEW, startDate: "2026-10-06", endDate: "2026-10-09" };
+  await createCalendar(TABLE, TRIP, JAMES, "James", dated, NOW, db);
+
+  const moved = await editCalendar(
+    TABLE, TRIP, JAMES, { startDate: "2026-11-06", endDate: "2026-11-10", version: 1 }, NOW, db,
+  );
+
+  assert.equal(moved.ok, true);
+  assert.equal(moved.calendar.startDate, "2026-11-06");
+  assert.equal(moved.calendar.endDate, "2026-11-10");
+  assert.equal(moved.calendar.version, 2);
+
+  // One day is a range too.
+  const oneDay = await editCalendar(
+    TABLE, TRIP, JAMES, { startDate: "2026-11-06", endDate: "2026-11-06", version: 2 }, NOW, db,
+  );
+  assert.equal(oneDay.ok, true);
+});
+
+test("dates that are not a real range are refused and nothing changes", async () => {
+  const dated = { ...NEW, startDate: "2026-10-06", endDate: "2026-10-09" };
+  await createCalendar(TABLE, TRIP, JAMES, "James", dated, NOW, db);
+
+  const bad = [
+    // The end before the start.
+    { startDate: "2026-10-09", endDate: "2026-10-06" },
+    // One end alone: the other might not be what the sender was looking at.
+    { startDate: "2026-10-01" },
+    { endDate: "2026-10-20" },
+    // The right shape, and no such day.
+    { startDate: "2026-02-30", endDate: "2026-03-02" },
+    { startDate: "tomorrow", endDate: "2026-10-09" },
+    { startDate: 20261006, endDate: 20261009 },
+  ];
+  for (const dates of bad) {
+    const refused = await editCalendar(TABLE, TRIP, JAMES, { ...dates, version: 1 }, NOW, db);
+    assert.equal(refused.status, 400, JSON.stringify(dates));
+  }
+
+  const access = await accessTo(TABLE, TRIP, JAMES, db);
+  assert.equal(access.calendar.startDate, "2026-10-06");
+  assert.equal(access.calendar.endDate, "2026-10-09");
+  assert.equal(access.calendar.version, 1);
+});
+
+test("an ongoing calendar cannot be given dates by an edit", async () => {
+  await createCalendar(TABLE, TRIP, JAMES, "James", { ...NEW, mode: "continuous" }, NOW, db);
+
+  const refused = await editCalendar(
+    TABLE, TRIP, JAMES, { startDate: "2026-10-06", endDate: "2026-10-09", version: 1 }, NOW, db,
+  );
+
+  assert.equal(refused.status, 400);
+  const access = await accessTo(TABLE, TRIP, JAMES, db);
+  assert.equal(access.calendar.startDate, undefined);
+});
+
 // --- the change log --------------------------------------------------------
 
 test("the consumer ignores its own writes", () => {
