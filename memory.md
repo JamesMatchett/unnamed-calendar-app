@@ -147,9 +147,13 @@ Do these in order. The first one may be urgent for a different reason: data.
       After the first EAS build, look at the App ID once and confirm the capability is
       still on. EAS will also switch Push Notifications on there, because
       `expo-notifications` declares `aps-environment`. That is harmless.
-- [ ] **App Store Connect app record for `com.calandder.app`.** (You) Nothing records one.
-      Create it, then write its numeric id as `ios.ascAppId` inside `submit.testflight` in
-      `eas.json`.
+- [x] **App Store Connect app record for `com.calandder.app`.** Created 5 December:
+      name `Cal&der`, SKU `calder-ios`, primary language English (U.K.), Apple ID
+      `6843196259`, which is `ios.ascAppId` in `submit.testflight` in `eas.json`. The
+      updated Apple Developer Program licence agreement had to be accepted first; until
+      then App Store Connect will not create an app. The App ID shows in Apple's lists as
+      "Calandder Sign In", which is only its description. A second App ID,
+      `com.calandder.signin`, is registered on the account and unused by this repo.
 - [ ] **Signing.** (You) No certificate, no provisioning profile and no archive on this
       Mac. The first `eas build` makes them after an Apple login with 2FA (team
       `K9S677LMQS`). Decline the push key: nothing sends remote push.

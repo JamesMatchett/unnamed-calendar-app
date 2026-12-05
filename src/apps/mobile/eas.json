@@ -49,10 +49,15 @@
     }
   },
   "submit": {
-    // testflight needs ios.ascAppId, the numeric id of the App Store Connect
-    // record, once that record exists. Without it eas submit asks for an Apple
-    // login and looks the app up by bundle id.
-    "testflight": {},
+    // ascAppId is the "Apple ID" of the App Store Connect record for
+    // com.calandder.app (App Information, General Information). With it,
+    // eas submit goes straight to that record instead of looking the app up
+    // by bundle id.
+    "testflight": {
+      "ios": {
+        "ascAppId": "6843196259"
+      }
+    },
     "production": {}
   }
 }
