@@ -1,6 +1,6 @@
 import { Ionicons } from "@expo/vector-icons";
 import { looksLikePictureRef } from "@calder/core";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { Image, Text, View } from "react-native";
 
 import { coverSource } from "@/lib/images";
@@ -18,10 +18,17 @@ export function Cover({
   value,
   height = 150,
   radiusSize = radius.md,
+  fallback = null,
 }: {
   value: string | null | undefined;
   height?: number;
   radiusSize?: number;
+  /**
+   * Drawn in place of a picture that will not load. For where the picture is
+   * also the thing you tap to change it: drawn as nothing there, it leaves no
+   * way to choose another.
+   */
+  fallback?: ReactNode;
 }) {
   const t = useTheme();
   // Which value failed, rather than a flag, so choosing another picture is not
@@ -51,7 +58,7 @@ export function Cover({
   // uploaded is a path into this phone's storage (§3.4) and iOS moves that
   // storage on a reinstall, so the path can outlive the file; an empty grey
   // box where the picture was reads as the app being broken.
-  if (!source || failed === value) return null;
+  if (!source || failed === value) return fallback;
 
   return (
     <Image

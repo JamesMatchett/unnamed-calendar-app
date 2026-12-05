@@ -19,6 +19,7 @@ import {
 } from "@/db/repo";
 import { signOut } from "@/lib/auth";
 import { handleHint } from "@/lib/handles";
+import { pictureUri } from "@/lib/images";
 import { pickCoverImage } from "@/lib/pickImage";
 import { useQuery } from "@/lib/useQuery";
 import { radius, space, type, useTheme } from "@/theme";
@@ -118,7 +119,7 @@ export default function ProfileScreen() {
           >
             {profile.avatar ? (
               <Image
-                source={{ uri: profile.avatar }}
+                source={{ uri: pictureUri(profile.avatar) }}
                 accessibilityIgnoresInvertColors
                 style={{
                   width: 96,

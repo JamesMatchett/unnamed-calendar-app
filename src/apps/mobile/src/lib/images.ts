@@ -1,4 +1,7 @@
+import { isDeviceOnlyCover } from "@calder/core";
 import type { ImageSourcePropType } from "react-native";
+
+import { pickedFile } from "@/lib/pictures";
 
 /**
  * Cover art.
@@ -36,5 +39,21 @@ export function coverSource(
   if (!value) return null;
   if (value in BUNDLED) return BUNDLED[value as CoverKey];
   // Anything else is a URI the person chose from their library.
-  return { uri: value };
+  return { uri: pictureUri(value) };
+}
+
+/**
+ * Where a stored picture is on this phone NOW.
+ *
+ * An event's photo and the profile picture are never uploaded, so what is
+ * stored is the path the picture was saved at when it was picked. iOS moves an
+ * app's storage when the app is updated, and the stored path then names a
+ * folder that is gone while the file sits in the new one: every picture
+ * picked under the last build drew as nothing. So a path is looked up again
+ * by the file's name before it is drawn. One that cannot be found is given
+ * back as it was, and fails to load like any other.
+ */
+export function pictureUri(value: string): string {
+  if (!isDeviceOnlyCover(value)) return value;
+  return pickedFile(value)?.uri ?? value;
 }

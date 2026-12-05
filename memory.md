@@ -287,8 +287,29 @@ Found on the first phone run, 5 December:
       for a dated calendar. An ongoing calendar cannot be given dates, and a dated one
       cannot be made ongoing. Nothing else moves with the dates: an event or an arrival
       outside the new range stays where it was. Seen on the simulator: the section, the
-      grid, and the save being sent. Not seen: the new dates sticking, because dev's API
-      ignores them until this is merged, so the phone was handed the old ones back.
+      grid, and the save being sent. Once it was merged, dev took the new dates. In
+      build 5 at the earliest: build 4 was made before it.
+- [x] **A second edit to a calendar was undone on screen by an older copy.** Found
+      testing the dates. The feed hands a phone its own edits back a moment late, so
+      the pull after a second edit carried the first one's copy, and the phone took
+      it: the server had the new dates and the phone showed the old ones until its
+      next sync. An event's row already refused an older copy; a calendar's did not.
+      Now it does: a copy with a lower version than the phone holds is ignored.
+      Checked by running the statement against a copy of the simulator's database,
+      and the fault was seen again on a build without the fix. Not seen end to end on
+      a build with it: the simulator was in use by another piece of work.
+- [x] **An event's photo vanished after an update, with no way to choose another.**
+      Reported from build 4. An event's photo and the profile picture are never
+      uploaded: the phone stores the path the picture was saved at, and iOS moves
+      the app's storage on an update, so the path named a folder that was gone. The
+      file itself was still there. A stored path is now looked up again by the
+      file's name before it is drawn, and where the file really is gone the event's
+      edit screen shows a "Picture not found. Choose another" box to tap, where it
+      drew nothing and left only "Remove picture". Seen on the simulator, with a
+      path under a folder that no longer exists. Not on a phone yet.
+- [ ] **Event photos and the profile picture stay on the phone that chose them.**
+      Nobody else in the calendar sees an event's photo, and it does not survive a
+      reinstall or a new phone. The fix is to upload them the way covers are (§3.4).
 - [ ] **Holding more than one ticket.** Asked for by the owner on 5 December. Press and
       hold "Got one" on an event that needs tickets: how many you have, whether one is
       yours, and which members the others are for; whatever is left is a spare. Kept on

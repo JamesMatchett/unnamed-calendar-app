@@ -3,6 +3,7 @@ import { useRouter } from "expo-router";
 import { Image, Pressable, Text, View } from "react-native";
 
 import { badgeCounts, getProfile } from "@/db/repo";
+import { pictureUri } from "@/lib/images";
 import { useQuery } from "@/lib/useQuery";
 import { radius, space, type, useTheme } from "@/theme";
 
@@ -100,7 +101,7 @@ export function ProfileButton() {
     >
       {profile.avatar ? (
         <Image
-          source={{ uri: profile.avatar }}
+          source={{ uri: pictureUri(profile.avatar) }}
           accessibilityIgnoresInvertColors
           style={{
             width: 25,
