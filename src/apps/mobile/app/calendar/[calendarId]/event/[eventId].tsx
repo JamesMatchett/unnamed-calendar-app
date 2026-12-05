@@ -1,15 +1,25 @@
 import { Ionicons } from "@expo/vector-icons";
 import type { RsvpStatus, TicketStatus } from "@calder/core";
-import { canEditEvent, deleteStep } from "@calder/core";
+import {
+  canEditEvent,
+  deleteStep,
+  describeHolding,
+  effectiveTicket,
+  ticketHolding,
+  ticketsGiven,
+} from "@calder/core";
 import { Link, Stack, useLocalSearchParams, useRouter } from "expo-router";
+import { useState } from "react";
 import { Alert, Linking, Pressable, ScrollView, Text, View } from "react-native";
 
 import { Cover } from "@/components/Cover";
 import { RsvpControl } from "@/components/RsvpControl";
 import { SlotPoll } from "@/components/SlotPoll";
 import { TicketControl } from "@/components/TicketControl";
+import { TicketsDialog } from "@/components/TicketsDialog";
 import { Card, EmptyState, Muted } from "@/components/ui";
 import {
+  answersForEvent,
   clearRsvp,
   deleteEvent,
   getCalendar,
@@ -23,6 +33,7 @@ import {
   resolveForUser,
   setEventCancelled,
   setMyTicketStatus,
+  setMyTickets,
   setRsvp,
   tallyForEvent,
 } from "@/db/repo";
@@ -64,6 +75,7 @@ export default function EventScreen() {
   const sent = useQuery(`sent-invites:${eventId}`, () =>
     listInvitesSentForEvent(eventId),
   );
+  const [severalOpen, setSeveralOpen] = useState(false);
 
   if (!event) {
     return <EmptyState title="Event not found" body="It may have been deleted." />;
@@ -97,13 +109,37 @@ export default function EventScreen() {
       status: "active",
     }),
   });
+  // Tickets one member is holding for another count as that person's own,
+  // everywhere this screen asks who is sorted (decision 46).
+  const answers = answersForEvent(rsvps, eventId, OCCURRENCE, members);
+  const given = ticketsGiven(answers);
+  const isMember = (id: string) => members.some((m) => m.user_id === id);
+  const nameOf = (id: string) =>
+    members.find((m) => m.user_id === id)?.display_name ?? "Someone";
   const lookingNames = members
     .filter(
       (m) =>
-        resolveForUser(rsvps, eventId, OCCURRENCE, m.user_id).item?.ticketStatus ===
-        "looking",
+        effectiveTicket(
+          m.user_id,
+          resolveForUser(rsvps, eventId, OCCURRENCE, m.user_id).item?.ticketStatus,
+          given,
+        ) === "looking",
     )
     .map((m) => m.display_name);
+  const myTicket = effectiveTicket(CURRENT_USER_ID, mine.item?.ticketStatus, given);
+  const myHolding = ticketHolding(CURRENT_USER_ID, mine.item, isMember);
+  /**
+   * Everybody holding more than their own ticket, as a sentence each. One
+   * ticket for yourself is already in the counts above; these are the lines
+   * that tell the group who to ask for a spare, and who has theirs coming.
+   */
+  const holdingLines = answers
+    .map((a) => ticketHolding(a.userId, a.item, isMember))
+    .filter((h) => h.ticketsFor.length + h.spareTickets > 0)
+    .map((h) => ({
+      userId: h.userId,
+      text: describeHolding(h, nameOf, CURRENT_USER_ID) ?? "",
+    }));
 
   return (
     <>
@@ -133,6 +169,26 @@ export default function EventScreen() {
                 <Ionicons name="pencil" size={20} color={t.color.accent} />
               </Pressable>
             ) : null,
+        }}
+      />
+      <TicketsDialog
+        visible={severalOpen}
+        me={CURRENT_USER_ID}
+        current={myHolding}
+        others={members.filter((m) => m.user_id !== CURRENT_USER_ID)}
+        onClose={() => setSeveralOpen(false)}
+        onSave={(draft) => {
+          const own = mine.item?.ticketStatus ?? null;
+          setMyTickets(
+            calendarId,
+            eventId,
+            OCCURRENCE,
+            // "Not one of them is mine" is an answer about my own ticket too:
+            // I have not got one. Somebody still looking stays looking.
+            draft.mine ? "have" : own === "looking" ? "looking" : "none",
+            draft,
+          );
+          setSeveralOpen(false);
         }}
       />
       <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.lg }}>
@@ -313,13 +369,47 @@ export default function EventScreen() {
               <Muted>Have you got one?</Muted>
               <TicketControl
                 value={(mine.item?.ticketStatus ?? null) as TicketStatus | null}
+                given={given.has(CURRENT_USER_ID)}
                 onChange={(next) =>
                   setMyTicketStatus(calendarId, eventId, OCCURRENCE, next)
                 }
+                onHoldSeveral={() => setSeveralOpen(true)}
               />
             </View>
 
             <Muted>{describeTickets(tally.tickets)}</Muted>
+
+            {holdingLines.map((line) => {
+              const own = line.userId === CURRENT_USER_ID;
+              const row = (
+                <View
+                  style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}
+                >
+                  <Ionicons name="ticket-outline" size={15} color={t.color.going} />
+                  <Text style={{ ...type.caption, color: t.color.text, flex: 1 }}>
+                    {line.text}
+                  </Text>
+                  {own ? (
+                    <Text style={{ ...type.caption, color: t.color.accent }}>Change</Text>
+                  ) : null}
+                </View>
+              );
+              // Mine opens the sheet again, so changing it does not depend on
+              // remembering that it lives behind a press and hold.
+              return own ? (
+                <Pressable
+                  key={line.userId}
+                  onPress={() => setSeveralOpen(true)}
+                  hitSlop={6}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${line.text} Change`}
+                >
+                  {row}
+                </Pressable>
+              ) : (
+                <View key={line.userId}>{row}</View>
+              );
+            })}
 
             {/* Surfaced separately because it is the one state other people can
                 act on: whoever has a spare can see who needs it. */}
@@ -352,7 +442,7 @@ export default function EventScreen() {
                 <Text style={{ ...type.label, color: t.color.accent }}>
                   {/* Someone who already has one is buying for a friend, not
                       repeating themselves. */}
-                  {mine.item?.ticketStatus === "have"
+                  {myTicket === "have"
                     ? "Get more tickets"
                     : "Get tickets"}
                 </Text>

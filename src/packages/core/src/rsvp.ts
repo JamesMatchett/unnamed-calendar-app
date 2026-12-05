@@ -10,6 +10,7 @@
 
 import type { RsvpAnswer, RsvpStatus, TicketStatus } from "./entities.js";
 import { SERIES_DEFAULT } from "./keys.js";
+import { effectiveTicket, ticketsGiven } from "./tickets.js";
 import type { Instant } from "./time.js";
 
 export type RsvpSource = "occurrence" | "series" | "none";
@@ -56,6 +57,7 @@ export const isSeriesDefault = (r: RsvpAnswer): boolean =>
   r.occurrence === SERIES_DEFAULT;
 
 export interface TicketTally {
+  /** Has one, or is named on a ticket another member is holding. */
   readonly have: number;
   readonly looking: number;
   readonly none: number;
@@ -78,18 +80,30 @@ export interface RsvpTally {
 }
 
 /**
+ * An answer and whose it is. The id is optional because the going/maybe counts
+ * never needed one; it is what lets a ticket somebody else is holding for this
+ * person count as theirs.
+ */
+export type TalliedRsvp = Pick<ResolvedRsvp, "status" | "item"> & {
+  readonly userId?: string;
+};
+
+/**
  * `noResponse` is why the tally takes the member count rather than deriving it:
  * "3 going, 2 maybe, 4 haven't replied" is what makes the nudge action possible,
  * and it cannot be computed from the answers alone (§3.5).
  */
 export function tallyRsvps(
-  resolved: readonly ResolvedRsvp[],
+  resolved: readonly TalliedRsvp[],
   memberCount: number,
 ): RsvpTally {
   let going = 0;
   let maybe = 0;
   let notGoing = 0;
   const tickets = { have: 0, looking: 0, none: 0, unsaid: 0 };
+  // Collected from everybody first, whatever they answered: somebody who
+  // bought for the group and then cannot come is still holding those tickets.
+  const given = ticketsGiven(resolved);
 
   for (const r of resolved) {
     if (r.status === "going") going += 1;
@@ -97,7 +111,11 @@ export function tallyRsvps(
     else if (r.status === "not_going") notGoing += 1;
 
     if (r.status === "going" || r.status === "maybe") {
-      const ticket: TicketStatus | null = r.item?.ticketStatus ?? null;
+      const ticket: TicketStatus | null = effectiveTicket(
+        r.userId,
+        r.item?.ticketStatus,
+        given,
+      );
       if (ticket === null) tickets.unsaid += 1;
       else tickets[ticket] += 1;
     }

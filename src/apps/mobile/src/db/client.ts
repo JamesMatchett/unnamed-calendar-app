@@ -70,6 +70,10 @@ function addMissingColumns(database: SQLite.SQLiteDatabase): void {
     // Calendars only ever had the server's version, because settings edits
     // were local until now. Confirmed by sync; sent back on a settings PATCH.
     ["calendars", "version", "INTEGER NOT NULL DEFAULT 1"],
+    // Tickets somebody holds beyond their own: who each is for, and how many
+    // are spare. A JSON array, because it is read whole and never queried.
+    ["rsvps", "tickets_for", "TEXT"],
+    ["rsvps", "spare_tickets", "INTEGER NOT NULL DEFAULT 0"],
   ];
 
   for (const [table, column, decl] of added) {

@@ -22,9 +22,18 @@ import type {
   TicketStatus,
   UserId,
 } from "@calder/core";
-import { GSI1_KEYS, SERIES_DEFAULT, SK, calendarPk, isActiveMember } from "@calder/core";
+import {
+  GSI1_KEYS,
+  SERIES_DEFAULT,
+  SK,
+  SK_PREFIX,
+  calendarPk,
+  cleanExtraTickets,
+  isActiveMember,
+} from "@calder/core";
+import type { ExtraTickets, MembershipItem } from "@calder/core";
 import type { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
-import { DeleteCommand, GetCommand, PutCommand } from "@aws-sdk/lib-dynamodb";
+import { DeleteCommand, GetCommand, PutCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
 
 import { accessTo } from "./access.js";
 import { client } from "./db.js";
@@ -129,10 +138,58 @@ export async function putRsvp(
     status: body.status as RsvpStatus,
     respondedAt: now,
     ...(previous?.ticketStatus == null ? {} : { ticketStatus: previous.ticketStatus }),
+    // Nor about the tickets they are holding for other people.
+    ...extras(previous),
   };
 
   await db.send(new PutCommand({ TableName: table, Item: rsvp }));
   return { ok: true, rsvp };
+}
+
+/**
+ * The tickets beyond their own, as attributes. Nothing held is nothing stored:
+ * an empty list and a zero would be two more attributes on every answer in the
+ * table to say what their absence already says.
+ */
+function extras(held: Partial<ExtraTickets> | undefined): Partial<ExtraTickets> {
+  const ticketsFor = held?.ticketsFor ?? [];
+  const spareTickets = held?.spareTickets ?? 0;
+  return {
+    ...(ticketsFor.length === 0 ? {} : { ticketsFor }),
+    ...(spareTickets === 0 ? {} : { spareTickets }),
+  };
+}
+
+/**
+ * Everybody who is in the calendar now.
+ *
+ * One query however many tickets are being handed out, in the partition the
+ * caller's own membership was just read from. It pages, because a calendar
+ * with more members than fit in one response is exactly the one where a
+ * silently truncated list would turn somebody's ticket into a spare.
+ */
+async function activeMembers(
+  table: string,
+  calendarId: CalendarId,
+  db: DynamoDBDocumentClient,
+): Promise<ReadonlySet<string>> {
+  const ids = new Set<string>();
+  let from: Record<string, unknown> | undefined;
+  do {
+    const page = await db.send(
+      new QueryCommand({
+        TableName: table,
+        KeyConditionExpression: "PK = :pk AND begins_with(SK, :prefix)",
+        ExpressionAttributeValues: { ":pk": calendarPk(calendarId), ":prefix": SK_PREFIX.member },
+        ...(from === undefined ? {} : { ExclusiveStartKey: from }),
+      }),
+    );
+    for (const m of (page.Items ?? []) as MembershipItem[]) {
+      if (isActiveMember(m)) ids.add(m.userId);
+    }
+    from = page.LastEvaluatedKey;
+  } while (from !== undefined);
+  return ids;
 }
 
 /**
@@ -169,13 +226,24 @@ export async function clearRsvp(
  * `going` when there was none, which is also what the app does locally. An
  * existing answer keeps its status: "I'm still only a maybe but I have a
  * ticket" is a real thing to say.
+ *
+ * `ticketStatus` is about the caller's own ticket. The tickets they hold for
+ * other people travel beside it as `ticketsFor` and `spareTickets`, and the two
+ * are independent: a body that does not mention them leaves them as they were.
+ * That is what build 3 sends, on every tap, and it must not be read as "and I
+ * have given the spares away". Sending either one replaces both.
  */
 export async function setTicket(
   table: string,
   calendarId: CalendarId,
   eventId: EventId,
   actor: UserId,
-  body: { readonly occurrence?: unknown; readonly ticketStatus?: unknown },
+  body: {
+    readonly occurrence?: unknown;
+    readonly ticketStatus?: unknown;
+    readonly ticketsFor?: unknown;
+    readonly spareTickets?: unknown;
+  },
   now: Instant,
   db: DynamoDBDocumentClient = client(),
 ): Promise<RsvpResult> {
@@ -194,6 +262,23 @@ export async function setTicket(
     | RsvpItem
     | undefined;
 
+  let held: Partial<ExtraTickets> | undefined = previous;
+  if (body.ticketsFor !== undefined || body.spareTickets !== undefined) {
+    // Only read the members when somebody is actually named: most of these
+    // calls are one person saying they have their own ticket.
+    const names = Array.isArray(body.ticketsFor) && body.ticketsFor.length > 0;
+    const members = names ? await activeMembers(table, calendarId, db) : new Set<string>();
+    const cleaned = cleanExtraTickets(body, actor, (id) => members.has(id));
+    if (cleaned === null) {
+      return {
+        ok: false,
+        status: 400,
+        detail: "ticketsFor must be a list of user ids and spareTickets a whole number, 20 at most between them",
+      };
+    }
+    held = cleaned;
+  }
+
   const rsvp: RsvpItem = {
     ...key,
     entityType: "rsvp",
@@ -205,6 +290,7 @@ export async function setTicket(
     status: previous?.status ?? "going",
     respondedAt: previous?.respondedAt ?? now,
     ...(ticket === null ? {} : { ticketStatus: ticket as TicketStatus }),
+    ...extras(held),
   };
 
   await db.send(new PutCommand({ TableName: table, Item: rsvp }));

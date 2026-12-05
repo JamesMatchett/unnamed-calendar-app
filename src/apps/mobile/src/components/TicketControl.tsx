@@ -23,15 +23,29 @@ const OPTIONS: {
  *
  * Tapping the current answer clears it, since "I have not said" is a real state
  * and there should be a way back to it.
+ *
+ * Pressing and holding "Got one" is the longer answer, for whoever bought for
+ * the group: how many, and who they are for. It hangs off this button because
+ * it is the same statement with a number in it, and one ticket for yourself,
+ * which is what nearly everybody means, stays a single tap.
+ *
+ * `given` lights "Got one" when another member is holding a ticket for this
+ * person. Their own answer is still what a tap changes: being handed a ticket
+ * is something somebody else said, and it is theirs to take back.
  */
 export function TicketControl({
   value,
+  given = false,
   onChange,
+  onHoldSeveral,
 }: {
   value: TicketStatus | null;
+  given?: boolean;
   onChange: (next: TicketStatus | null) => void;
+  onHoldSeveral?: () => void;
 }) {
   const t = useTheme();
+  const shown: TicketStatus | null = given ? "have" : value;
 
   const colourFor = (v: TicketStatus) =>
     v === "have" ? t.color.going : v === "looking" ? t.color.maybe : t.color.textMuted;
@@ -39,14 +53,19 @@ export function TicketControl({
   return (
     <View style={{ flexDirection: "row", gap: space.sm }}>
       {OPTIONS.map((o) => {
-        const selected = value === o.value;
+        const selected = shown === o.value;
+        const several = o.value === "have" ? onHoldSeveral : undefined;
         return (
           <Pressable
             key={o.value}
-            onPress={() => onChange(selected ? null : o.value)}
+            onPress={() => onChange(value === o.value ? null : o.value)}
+            onLongPress={several}
             accessibilityRole="radio"
             accessibilityState={{ selected }}
             accessibilityLabel={o.label}
+            {...(several
+              ? { accessibilityHint: "Press and hold if you have more than one ticket" }
+              : null)}
             style={{
               flex: 1,
               flexDirection: "row",
