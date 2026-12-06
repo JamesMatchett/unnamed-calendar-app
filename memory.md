@@ -216,9 +216,57 @@ This is the one large piece of code between here and a useful test.
       applying, which CI does on a merge to main. A phone on the new build before then
       is told the calendar cannot be shared with a link, and an opened invite reads as
       expired.
-  - [ ] **Add by `&handle`**, and "Invite someone" by name: not built. Nobody can be
-        looked up on the server yet, so the search, the Invite button and
-        `InvitePeopleDialog` still write to the phone alone (see T2).
+  - [ ] **Add by `&handle`**, and "Invite someone" by name: not built for calendars.
+        The search, the Invite button and `InvitePeopleDialog` still write to the phone
+        alone (see T2). The server can now find a person by handle, for a one-off event
+        only (next item), which is the lookup this would use.
+- [x] **A one-off event for chosen friends, with no calendar and no link.** Asked for by
+      the owner on 5 December as a second side to the "Add to which calendar?" sheet. A
+      link was proposed first and the owner said no: "A one off event shouldn't have a
+      link, it should be in the app inviting existing friends". Built 5 and 6 December
+      (decision 50; Architecture §7.1 has the routes, the reasoning and what was left
+      out). The sheet now has "Add to a calendar" and "Invite friends". The second lists
+      the people the phone knows, then opens the usual event form; the event goes in a
+      calendar of its own that is never shown as one (its id starts `ONE`), and each
+      person picked is asked by their `&handle`. They find it under People, "Waiting for
+      you", and "I'm in" puts it in their agenda as "One-off event". Nobody else can
+      read it, and a link cannot be made for it.
+      Checked by 23 tests against a real table (`src/packages/api/test/oneoff.test.mjs`)
+      and 3 in core.
+      Tried on the simulator on 5 December against a stand-in for the server (the real
+      API bundle on a throwaway table on the laptop, with a scripted second person).
+      **Seen:** the sheet's two sides; a real person and an example person picked
+      together, which sent the calendar, the event and one invite in that order and
+      nothing for the example person; the event screen headed "One-off event" with the
+      two under "Invited" ("Not answered yet", "Example, not sent"); the scripted person
+      accepting and saying yes, and the phone showing them as going after its next
+      sync; an invite from the scripted person arriving under People with the People
+      badge going up by one, "I'm in" putting it in the agenda and "Can't" removing it;
+      neither one-off calendar in the Calendars list; removing an event nobody had
+      joined, which deleted its calendar on the stand-in; a stranger getting 404 on the
+      calendar and on accepting; and a request for a link getting 409.
+      **Not seen:** two real accounts, or anything against dev; cancelling or removing
+      a one-off event somebody has already joined, from the phone; the alert for a
+      handle nobody holds; the removal prompt's new wording for a one-off event, which
+      was changed after the last simulator run.
+      **Not on dev until this merges**: four new routes need the API's Terraform
+      applying, which CI does on a merge to main. A phone on the new build before then
+      would have the calendar and the event accepted by the old server as an ordinary
+      calendar, and the invite refused with a 404 that the phone reads as "nobody has
+      that handle". So let the merge deploy before making a build with this in it.
+  - [ ] **Anybody with a handle can be asked, by anybody.** (You) The phone only offers
+        friends, but friendship is not on the server, so the route cannot require it.
+        A stranger can put an invite in your People list showing a title, a time, a
+        place and their name. They get no membership and can read nothing. Narrow it
+        when the friends graph (§7.3) reaches the server.
+  - [ ] **The person who asked never hears a no**, cannot withdraw one person's invite
+        without removing the event, and a guest has no way to leave on the phone.
+  - [ ] **Builds 1 to 5 draw a one-off calendar in the Calendars list**, as an ordinary
+        calendar named after the event. Only matters while testers are on mixed builds.
+  - [ ] **"Pick a time and invite" on a person's page is still the old phone-only
+        copy.** It reaches nobody. Moving it to the new invite needs the person to have
+        a handle the server knows, which example people and people found by search on
+        the phone do not.
 - [x] **Decide approval.** Both were built, so the toggle is real: on, a link gets a
       request that an owner answers in the calendar's settings; off, it gets you in.
       There is still no notification either way. The owner sees a request after their
@@ -627,7 +675,7 @@ November 2026 (first item of T0).
 | Backend architecture | Settled — Architecture.md v0.2, 44 logged decisions |
 | Data model | Settled to the key-schema level; item attributes specified in §4.3 |
 | Sync and offline | **Built.** Change log, delta endpoint, mutation queue, client push/pull (§5) |
-| Invites, membership, roles | The invite link, joining and approval are on the API (§7.1 "As built", decision 49), with leaving and removal. Inviting a named person and changing roles are still local |
+| Invites, membership, roles | The invite link, joining and approval are on the API (§7.1 "As built", decision 49), with leaving and removal. A named person can be asked to a one-off event by handle (decision 50, on dev once its pull request merges). Inviting a named person to a calendar and changing roles are still local |
 | Event lifecycle and approvals | Designed (§8); create, edit, cancel, delete and RSVP are on the API, suggestions are still local |
 | App IA and key flows | Settled (§3.5) |
 | Festivals, promoters, SEO | Designed but **deferred past v1** (§6.4–6.6) |

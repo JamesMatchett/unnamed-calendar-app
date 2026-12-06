@@ -37,6 +37,7 @@ import {
   looksLikePictureRef,
   parsePictureRef,
   pictureKey,
+  isOneOffCalendarId,
   isOwnPlansCalendarId,
   isOwner,
   ownPlansCalendarId,
@@ -130,6 +131,11 @@ export async function createCalendar(
   // A person's own plans is its own kind of calendar, told by its id: nobody
   // is invited to it, so there is nobody whose arrival could be asked for.
   const ownPlans = isOwnPlansCalendarId(calendarId);
+  // So is the calendar behind a one-off event (decision 50). It is one event
+  // and the people asked to it, so nobody arrives or leaves, and only whoever
+  // made it adds to it: an event a guest added would turn up in every other
+  // guest's agenda as a second thing they had been asked to.
+  const oneOff = isOneOffCalendarId(calendarId);
 
   let calendar: CalendarItem = {
     PK: calendarPk(calendarId),
@@ -139,11 +145,11 @@ export async function createCalendar(
     name: input.name,
     mode: input.mode,
     defaultTz: input.defaultTz,
-    collectAvailability: ownPlans ? false : input.collectAvailability,
+    collectAvailability: ownPlans || oneOff ? false : input.collectAvailability,
     travelMode: input.travelMode as CalendarItem["travelMode"],
     requireApproval: true,
     allowMemberInvites: false,
-    allowMemberEvents: input.allowMemberEvents,
+    allowMemberEvents: oneOff ? false : input.allowMemberEvents,
     icsToken: "",
     status: "active",
     createdBy: actor,
@@ -392,6 +398,17 @@ export async function editCalendar(
     if (
       isOwnPlansCalendarId(calendarId) &&
       (field === "collectAvailability" || field === "allowMemberInvites")
+    ) {
+      continue;
+    }
+    // Dropped for a one-off event too, with the third switch that would let
+    // a guest add to it or ask others. Nothing in the app sends these for
+    // one; an edit that does is carrying the rest of what it changes.
+    if (
+      isOneOffCalendarId(calendarId) &&
+      (field === "collectAvailability" ||
+        field === "allowMemberInvites" ||
+        field === "allowMemberEvents")
     ) {
       continue;
     }
