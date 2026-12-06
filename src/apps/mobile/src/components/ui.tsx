@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import { Children } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 
+import { syncTrouble } from "@calder/core";
+
 import { radius, space, type, useTheme } from "@/theme";
 import { useSyncStatus } from "@/lib/useSyncing";
 
@@ -137,19 +139,21 @@ export function EmptyState({
 }
 
 /**
- * The sync banner carries staleness and the queued-write count in one line.
- * Someone offline for two days needs a way to tell whether anything is stuck; a
- * per-item indicator would be noise (§5.6).
- */
-/**
- * One quiet line (§5.6): how many changes are waiting, and the one reason they
- * might wait for ever. Nothing when there is nothing to say.
+ * One quiet line (§5.6): how many changes are waiting, and nothing else for as
+ * long as waiting is ordinary. Someone offline for two days needs a way to
+ * tell whether anything is stuck; a per-item indicator would be noise.
+ *
+ * A reason is added only once sync has been failing for a while (syncTrouble
+ * has the rule). It used to say "sign in" after any one attempt that found no
+ * usable token, which a signed-in phone hits whenever the hourly renewal
+ * misses, so people who had done nothing wrong were sent to Settings.
  */
 export function SyncBanner({ pending }: { pending: number }) {
   const t = useTheme();
   const status = useSyncStatus();
   if (pending === 0) return null;
-  const stuck = status.signedIn === false;
+  const trouble = syncTrouble({ ...status, pending, now: Date.now() });
+  const them = pending === 1 ? "it" : "them";
   return (
     <View
       style={{
@@ -160,7 +164,11 @@ export function SyncBanner({ pending }: { pending: number }) {
     >
       <Text style={{ ...type.caption, color: t.color.accent }}>
         {pending} {pending === 1 ? "change" : "changes"} waiting to sync
-        {stuck ? ". Sign in to send them: Settings, then Replay the first run." : ""}
+        {trouble === "signed_out"
+          ? `. Sign in to send ${them}: Settings, then Show the welcome again.`
+          : trouble === "unreachable"
+            ? `. Cal&der can't be reached at the moment. It will keep trying to send ${them}.`
+            : ""}
       </Text>
     </View>
   );

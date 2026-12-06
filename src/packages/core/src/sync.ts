@@ -71,3 +71,48 @@ export interface QueuedMutation {
   readonly attempts: number;
   readonly lastError?: string;
 }
+
+/**
+ * When the phone should say WHY its changes are still waiting (§5.6).
+ *
+ * Most waiting is ordinary: a tunnel, a lift, a token whose renewal missed one
+ * request. Naming a cause for that is wrong more often than right, and the
+ * one it used to name, "sign in", was shown to people who were signed in
+ * (December 2026). So the count stands alone until the trouble has lasted:
+ * a minute of failing, and for anything that might clear on its own, three
+ * attempts in a row as well.
+ *
+ * Being signed out is the one cause no retry can fix, so it is never retried
+ * and only the minute applies to it.
+ */
+export type SyncTrouble = "signed_out" | "unreachable";
+
+export const SYNC_TROUBLE_AFTER_MS = 60_000;
+export const SYNC_TROUBLE_AFTER_FAILURES = 3;
+
+export function syncTrouble(state: {
+  /** Changes still queued on the phone. */
+  readonly pending: number;
+  /** False once the server, or Cognito, has refused the session. */
+  readonly signedIn: boolean | null;
+  /** Attempts that have failed since the last one that did not. */
+  readonly failures: number;
+  /** When the first of those failed, in milliseconds. */
+  readonly failingSince: number | null;
+  readonly now: number;
+}): SyncTrouble | null {
+  const { pending, signedIn, failures, failingSince, now } = state;
+  if (pending === 0 || failures === 0 || failingSince === null) return null;
+  if (now - failingSince < SYNC_TROUBLE_AFTER_MS) return null;
+  if (signedIn === false) return "signed_out";
+  return failures >= SYNC_TROUBLE_AFTER_FAILURES ? "unreachable" : null;
+}
+
+/**
+ * How long to leave it after an attempt that failed: 5 seconds, then 15, then
+ * 45, then every two minutes. Quick enough that a dropped request is put right
+ * before anybody notices, slow enough that a phone in a tunnel is not asking
+ * every second for an hour.
+ */
+export const syncRetryDelayMs = (failures: number): number =>
+  Math.min(5_000 * 3 ** Math.max(0, failures - 1), 120_000);

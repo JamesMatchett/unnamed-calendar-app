@@ -12,9 +12,8 @@ import { Alert } from "react-native";
 import { isDeviceOnlyCover, looksLikePictureRef } from "@calder/core";
 
 import { call, profile, type ApiFailure, type Method } from "@/lib/api";
-import { getIdToken, uidFromToken } from "@/lib/auth";
+import { idToken, uidFromToken } from "@/lib/auth";
 import { pickedFile, uploadCover, uploadEventPhoto } from "@/lib/pictures";
-import { loadSession } from "@/lib/session";
 
 import { applyCalendar, applyChanges, applyItem, applyMembership } from "./apply";
 import { getDb, notifyChanged } from "./client";
@@ -52,7 +51,7 @@ export interface SyncResult {
   pending: number;
   /** When this attempt finished. */
   at: string;
-  /** False when there is no session, or the one there is cannot be renewed. */
+  /** False when there is no session, or the one there is has been refused. */
   signedIn: boolean;
   /** What stopped the attempt, if anything did. Null when it ran to the end. */
   failed: string | null;
@@ -63,6 +62,10 @@ export interface SyncStatus {
   readonly signedIn: boolean | null;
   readonly lastAt: string | null;
   readonly lastError: string | null;
+  /** Attempts that have failed since the last one that did not. */
+  readonly failures: number;
+  /** When the first of those failed, in milliseconds. Null while all is well. */
+  readonly failingSince: number | null;
 }
 
 /** How many pages of the feed one attempt will take for one calendar. */
@@ -71,7 +74,13 @@ const PAGE = 500;
 
 let inFlight: Promise<SyncResult> | null = null;
 let syncing = false;
-let status: SyncStatus = { signedIn: null, lastAt: null, lastError: null };
+let status: SyncStatus = {
+  signedIn: null,
+  lastAt: null,
+  lastError: null,
+  failures: 0,
+  failingSince: null,
+};
 const listeners = new Set<() => void>();
 
 export const isSyncing = (): boolean => syncing;
@@ -94,8 +103,18 @@ function setSyncing(next: boolean): void {
   emit();
 }
 
-function setStatus(next: SyncStatus): void {
-  status = next;
+/**
+ * Record how an attempt ended. The run of failures is counted here, in one
+ * place, because the banner and the retry both read it (§5.6): the banner to
+ * stay quiet until the trouble has lasted, the retry to space itself out.
+ */
+function setStatus(next: Pick<SyncStatus, "signedIn" | "lastAt" | "lastError">): void {
+  const failing = next.lastError !== null;
+  status = {
+    ...next,
+    failures: failing ? status.failures + 1 : 0,
+    failingSince: failing ? (status.failingSince ?? Date.now()) : null,
+  };
   emit();
 }
 
@@ -119,24 +138,31 @@ async function run(): Promise<SyncResult> {
   const pendingNow = (): number =>
     db.getFirstSync<{ n: number }>("SELECT COUNT(*) AS n FROM mutation_queue")?.n ?? 0;
 
-  const session = await loadSession();
-  const token = session === null ? null : await getIdToken();
+  const held = await idToken();
 
-  if (token === null) {
-    // No session, or one that has aged out and could not be renewed (offline,
-    // or the refresh token itself has lapsed). Local data stays readable and
-    // the queue stays queued (§5.6); nothing is sent and nothing is dropped.
+  if (held.token === null) {
+    // No session, or one that has aged out and could not be renewed. Local
+    // data stays readable and the queue stays queued (§5.6); nothing is sent
+    // and nothing is dropped. Only a session that is really gone counts as
+    // signed out: a renewal that did not get through leaves the answer as it
+    // was, and is tried again like any other request that failed.
+    const signedOut = held.why === "signed_out";
     const result: SyncResult = {
       applied: 0,
       pushed: 0,
       pending: pendingNow(),
       at: new Date().toISOString(),
-      signedIn: false,
-      failed: session === null ? "not signed in" : "session expired",
+      signedIn: !signedOut,
+      failed: signedOut ? "not signed in" : "the session could not be renewed",
     };
-    setStatus({ signedIn: false, lastAt: status.lastAt, lastError: result.failed });
+    setStatus({
+      signedIn: signedOut ? false : status.signedIn,
+      lastAt: status.lastAt,
+      lastError: result.failed,
+    });
     return result;
   }
+  const { token } = held;
 
   // Here as well as at sign-in, because a sync can come first: iOS keeps the
   // Keychain when an app is deleted, so a reinstall opens with a session and a

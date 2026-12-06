@@ -967,6 +967,19 @@ already says.
 one — "12 changes waiting to sync". Someone in a field for two days needs *some* way to tell
 whether anything is stuck; a per-item UI would be noise, one line is honest.
 
+**The banner, as built (December 2026).** The count stands alone for as long as waiting is
+ordinary. A reason is added only once sync has been failing for a minute, and for anything
+that might clear on its own, three attempts in a row as well: then it says the service cannot
+be reached and that it will keep trying. Being signed out is the one cause no retry fixes, so
+it is not retried and needs only the minute. "Signed out" means no session, a refresh token
+Cognito answered and refused (`invalid_grant`), or a 401 from the API; a renewal that simply
+did not get through is a failed request like any other, where it used to be reported as
+"sign in" to people who were signed in. A failed attempt with changes still queued is tried
+again after 5, 15 and 45 seconds, then every two minutes while the app is open. That replaced
+an accident, in which a failed sync's own redraw was heard as a local write and set off the
+next attempt a second and a half later, for as long as the phone had no signal. The rule and
+the delays are `syncTrouble` and `syncRetryDelayMs` in `@calder/core`.
+
 **The showcase interaction is an RSVP in a basement with no signal.** Tap Going, it works, no
 spinner, no error, still there tomorrow. Access pattern 5 means it genuinely cannot fail for
 data reasons, so no network state should ever appear on it. That single tap is the proof of
