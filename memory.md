@@ -726,8 +726,12 @@ and `terraform.tfvars`, the repository variables and GitHub Environments.
   it; only the maker can ask back somebody who was removed (a 403 for a guest); a dead
   invite is replaced by a new asking. The event's screen has "Invite someone" and, for a
   guest, "Leave this event". Server rules are tested against a real engine
-  (`oneoff.test.mjs`). NOT seen on any device: a guest's phone, so neither a guest
-  inviting nor a guest leaving, which need two signed-in accounts. The maker cannot
+  (`oneoff.test.mjs`). Seen on a signed-out simulator with two one-off events put
+  straight into the database, one made by me and one I was a guest of: "Invite someone"
+  on both, the sheet with "Already in" and "Invited", the invite and the leave queued as
+  the right writes, the event gone from the agenda after leaving, and no Leave for the
+  maker. NOT seen: any of it reaching the server, a real guest's phone, or the 403
+  message, which need two signed-in accounts. The maker cannot
   remove a guest on the phone (no screen for it). Not built: slice 4 (the move to a
   shared calendar). Open question put to the owner: who may be invited at all. Today the
   server takes any handle; I proposed friends only, plus an account setting to let
