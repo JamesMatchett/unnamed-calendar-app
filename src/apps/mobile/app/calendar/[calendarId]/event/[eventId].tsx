@@ -20,12 +20,12 @@ import { TicketControl } from "@/components/TicketControl";
 import { TicketsDialog } from "@/components/TicketsDialog";
 import { Card, EmptyState, Muted } from "@/components/ui";
 import {
-  ONE_OFF_LABEL,
   answersForEvent,
   clearRsvp,
   deleteEvent,
   getCalendar,
   getEvent,
+  homeCalendarId,
   isExamplePerson,
   listAsked,
   listInvitesSentForEvent,
@@ -68,6 +68,11 @@ export default function EventScreen() {
 
   const event = useQuery(`event:${eventId}`, () => getEvent(eventId));
   const calendar = useQuery(`calendar:${calendarId}`, () => getCalendar(calendarId));
+  // Where the event is drawn, which for a one-off event is my own plans and
+  // not the calendar it is kept in (decision 52). The header names it and
+  // the link below leads to it.
+  const homeId = homeCalendarId(calendarId);
+  const home = useQuery(`calendar:${homeId}`, () => getCalendar(homeId));
   const members = useQuery(`members:${calendarId}`, () => listMembers(calendarId));
   const me = useQuery(`me:${calendarId}`, () => myMembership(calendarId));
   const rsvps = useQuery(`rsvps-event:${eventId}`, () => listRsvps(eventId));
@@ -166,7 +171,7 @@ export default function EventScreen() {
           have read a word of it. */}
       <Stack.Screen
         options={{
-          title: oneOff ? ONE_OFF_LABEL : (calendar?.name ?? ""),
+          title: home?.name ?? "",
           headerRight: () =>
             canEditEvent({
               createdBy: event.created_by,
@@ -273,17 +278,17 @@ export default function EventScreen() {
             making it a way in beats making people go back and hunt for it.
             Arriving FROM that calendar, the link is a journey already made, so
             the caller says so and it is dropped. */}
-        {calendar && !oneOff && from !== "calendar" ? (
+        {home && from !== "calendar" ? (
           <Link
             href={{
               pathname: "/calendar/[calendarId]",
-              params: { calendarId },
+              params: { calendarId: homeId },
             }}
             asChild
           >
             <Pressable
               accessibilityRole="link"
-              accessibilityLabel={`Go to ${calendar.name}`}
+              accessibilityLabel={`Go to ${home.name}`}
             >
               <Card
                 style={{
@@ -299,7 +304,7 @@ export default function EventScreen() {
                 />
                 <View style={{ flex: 1, gap: 2 }}>
                   <Text style={{ ...type.label, color: t.color.text }}>
-                    {calendar.name}
+                    {home.name}
                   </Text>
                   <Muted>Go to this calendar</Muted>
                 </View>

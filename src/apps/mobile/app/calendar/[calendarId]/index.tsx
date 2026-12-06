@@ -108,8 +108,9 @@ export default function CalendarScreen() {
   // A one-off event's calendar is only where the event is kept (decision 50).
   // Nothing in the app leads here, and a link that does gets no calendar
   // screen: there would be an invite button on it, and nothing to invite with.
+  // The event itself is drawn in my own plans (decision 52).
   if (isOneOffCalendarId(calendarId)) {
-    return <EmptyState title="Not a calendar" body="This is a one-off event. Find it in your agenda." />;
+    return <EmptyState title="Not a calendar" body="This is a one-off event. Find it in your own plans." />;
   }
 
   const canAdd =
