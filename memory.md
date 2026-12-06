@@ -470,11 +470,15 @@ False statements on screen:
 - [ ] **"Clear everything"** says it cannot be undone; synced calendars come back and
       unsent changes are lost. It and "Load example calendars" are in the release build
       ungated (`app/settings.tsx:160`). Hide the group or fix the copy.
-- [ ] **The sync banner tells a signed-in tester to sign in**, through a Settings row that
+- [x] **The sync banner told a signed-in tester to sign in**, through a Settings row that
       does not exist ("Replay the first run"; the row is "Show the welcome again"). It
-      appears whenever the phone is offline with a token over an hour old, because
-      `getIdToken` cannot tell "no network" from "refused" (`auth.ts:283-287`,
-      `components/ui.tsx:163`).
+      appeared whenever the hourly token renewal missed, because `getIdToken` could not
+      tell "no network" from "refused". Fixed 6 December: `idToken()` in `auth.ts` says
+      which, the banner is the count alone until sync has been failing for a minute (and,
+      unless signed out, three attempts running; `syncTrouble` in core), and the row is
+      named correctly. The same change replaced an accidental retry every second and a
+      half with a spaced one (`useServerSync.ts`). Run through `npm run verify` only: not
+      yet seen on a phone, signed in or out.
 - [ ] **The import screen says other members can see imported events.** They never leave
       the phone (`app/sync/import.tsx:295-300`).
 
@@ -711,6 +715,13 @@ and `terraform.tfvars`, the repository variables and GitHub Environments.
   this build. Not built: slices 2 to 4 (waiting invites in own plans, guests inviting and
   leaving, the move to a shared calendar). The device-calendar sync screens still group
   these under "One-off events".
+
+- **"Are you going?" on a calendar of one** (6 December, decision 51, a trial the owner may
+  reverse). It was hidden whenever a calendar had one member, so every calendar a tester
+  made looked broken beside the example ones. Now only a person's own plans, and a one-off
+  event nobody has accepted, leave it out; the summary of who else is going still waits
+  for a second member. `asksAttendance` in core, used by the event screen and the agenda
+  rows. Run through `npm run verify` only, not seen on a phone.
 
 - **`src/packages/core`** — branded ULID ids, the time triple, every key builder, all item
   shapes, and the authorisation and RSVP-resolution rules. Typechecks clean under `strict` +

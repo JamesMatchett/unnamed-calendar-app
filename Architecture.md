@@ -967,6 +967,19 @@ already says.
 one — "12 changes waiting to sync". Someone in a field for two days needs *some* way to tell
 whether anything is stuck; a per-item UI would be noise, one line is honest.
 
+**The banner, as built (December 2026).** The count stands alone for as long as waiting is
+ordinary. A reason is added only once sync has been failing for a minute, and for anything
+that might clear on its own, three attempts in a row as well: then it says the service cannot
+be reached and that it will keep trying. Being signed out is the one cause no retry fixes, so
+it is not retried and needs only the minute. "Signed out" means no session, a refresh token
+Cognito answered and refused (`invalid_grant`), or a 401 from the API; a renewal that simply
+did not get through is a failed request like any other, where it used to be reported as
+"sign in" to people who were signed in. A failed attempt with changes still queued is tried
+again after 5, 15 and 45 seconds, then every two minutes while the app is open. That replaced
+an accident, in which a failed sync's own redraw was heard as a local write and set off the
+next attempt a second and a half later, for as long as the phone had no signal. The rule and
+the delays are `syncTrouble` and `syncRetryDelayMs` in `@calder/core`.
+
 **The showcase interaction is an RSVP in a basement with no signal.** Tap Going, it works, no
 spinner, no error, still there tomorrow. Access pattern 5 means it genuinely cannot fail for
 data reasons, so no network state should ever appear on it. That single tap is the proof of
@@ -2017,7 +2030,8 @@ assumption, and an amendment from a mistake.
 | 48 | A person's own plans is its own kind of calendar, told by its id (`OWN{userId}`) and by nothing stored: nobody is invited to it, it never collects arrivals, and it cannot be deleted. The server enforces what it can see (`collectAvailability` and `allowMemberInvites` stay false; a join route must refuse it); once signed in, every install of an account treats the derived calendar as its own plans | §4.3, §7 |
 | 49 | The invite link is an opaque random token made by the server, not a signed one: kept in `INVITE#{sha256(token)}` with the token itself so every inviter is shown the same link, live only while the calendar's `inviteId` names it, and never in the change feed. Joining takes the token alone, in a request body. Every way into a calendar ends in one function that refuses a person's own plans and always makes a member. Amends §7 | §7, §7.1 |
 | 50 | A one-off event is kept in a calendar of its own that is never shown as one, told by its id (`ONE` + ULID) and by nothing stored. It has no link and cannot be given one. People are asked to it by `&handle`, as a `PENDINV#` item under their own user, which counts only while the calendar is active, the asker still owns it and it holds an event that is not cancelled. Accepting ends in the same one function as every other way in. Friendship is not on the server yet, so anybody with a handle can be asked | §4.4, §7.1 |
-| 52 | A one-off event is DRAWN in each guest's own plans and still KEPT in its own hidden calendar (decision 50). The owner asked for it to "live in each person's 'my own plans' calendar"; a copy per person would have to be kept in step, and sharing an own-plans calendar would let guests read each other's diaries (decision 48), so each phone lists the one shared event among its owner's plans and nothing is copied. An invited person is in only once they answer. Later slices, agreed in outline and not built: any guest may invite, and the event may be moved to a shared calendar, where guests who are not members keep it in their own plans. (51 is the RSVP trial, in its own pull request) | §7.1 |
+| 51 | "Are you going?" is asked on every event except in a person's own plans, and on a one-off event nobody has accepted yet. A calendar made to share asks even while its maker is the only member, where it used to hide the question from any calendar of one: new calendars looked broken beside the example ones, which arrive with members. Who else is going still waits for somebody else. **A trial** (owner, 6 December 2026), which may be reversed; the rule is `asksAttendance` in `@calder/core`, so reversing it is one line | §5.5 |
+| 52 | A one-off event is DRAWN in each guest's own plans and still KEPT in its own hidden calendar (decision 50). The owner asked for it to "live in each person's 'my own plans' calendar"; a copy per person would have to be kept in step, and sharing an own-plans calendar would let guests read each other's diaries (decision 48), so each phone lists the one shared event among its owner's plans and nothing is copied. An invited person is in only once they answer. Later slices, agreed in outline and not built: any guest may invite, and the event may be moved to a shared calendar, where guests who are not members keep it in their own plans. | §7.1 |
 
 ---
 

@@ -273,25 +273,34 @@ export function uidFromToken(idToken: string): string | null {
  *
  * ID tokens last an hour and refresh tokens 180 days (§3.2), so for most of a
  * session this is a Keychain read. When the hour is up, the refresh token is
- * traded for a new pair at Cognito's token endpoint; the one case that ends
- * in null with a session still present is the refresh itself failing, which
- * means offline, or a refresh token that has lapsed and needs a sign-in.
+ * traded for a new pair at Cognito's token endpoint.
+ *
+ * When there is no token, `why` says which of two very different things
+ * happened. `signed_out` is final: no session, or a refresh token Cognito
+ * answered and refused, and only signing in again helps. `unreachable` is
+ * everything else, a request that did not get through, and the session is
+ * still good. Telling them apart is what stops one missed renewal on a bad
+ * signal from being reported to the person as "sign in".
  */
-export async function getIdToken(): Promise<string | null> {
+export type IdToken =
+  | { readonly token: string }
+  | { readonly token: null; readonly why: "signed_out" | "unreachable" };
+
+export async function idToken(): Promise<IdToken> {
   const session = await loadSession();
-  if (session === null) return null;
-  if (isFresh(session)) return session.idToken;
-  if (session.refreshToken === null) return null;
+  if (session === null) return { token: null, why: "signed_out" };
+  if (isFresh(session)) return { token: session.idToken };
+  if (session.refreshToken === null) return { token: null, why: "signed_out" };
 
   const config = await apiConfig();
-  if (!config.ok) return null;
+  if (!config.ok) return { token: null, why: "unreachable" };
 
   try {
     const tokens = await AuthSession.refreshAsync(
       { clientId: config.value.clientId, refreshToken: session.refreshToken },
       { tokenEndpoint: `https://${config.value.authDomain}/oauth2/token` },
     );
-    if (tokens.idToken === undefined) return null;
+    if (tokens.idToken === undefined) return { token: null, why: "unreachable" };
     await saveSession({
       idToken: tokens.idToken,
       // Cognito does not rotate refresh tokens, so the old one is still the one.
@@ -299,11 +308,18 @@ export async function getIdToken(): Promise<string | null> {
       expiresAt: Date.now() + (tokens.expiresIn ?? 3600) * 1000,
       provider: session.provider,
     });
-    return tokens.idToken;
-  } catch {
-    return null;
+    return { token: tokens.idToken };
+  } catch (cause) {
+    // `invalid_grant` is Cognito saying this refresh token is lapsed or
+    // revoked. Anything else, a network error included, says nothing about
+    // the session.
+    const refused = cause instanceof AuthSession.TokenError && cause.params.error === "invalid_grant";
+    return { token: null, why: refused ? "signed_out" : "unreachable" };
   }
 }
+
+/** The token alone, for callers that do the same thing whatever the reason. */
+export const getIdToken = async (): Promise<string | null> => (await idToken()).token;
 
 /**
  * Signing out.

@@ -1,6 +1,7 @@
 import { Ionicons } from "@expo/vector-icons";
 import type { RsvpStatus, TicketStatus } from "@calder/core";
 import {
+  asksAttendance,
   canEditEvent,
   deleteStep,
   describeHolding,
@@ -42,7 +43,7 @@ import {
   setRsvp,
   tallyForEvent,
 } from "@/db/repo";
-import { CURRENT_USER_ID } from "@/db/seed";
+import { CURRENT_USER_ID, OWN_PLANS_ID } from "@/db/seed";
 import { formatClock, formatDayHeading, formatEventTime } from "@/lib/format";
 import { openMap } from "@/lib/maps";
 import { useQuery } from "@/lib/useQuery";
@@ -113,6 +114,11 @@ export default function EventScreen() {
   const author = members.find((m) => m.user_id === event.created_by);
   /** A calendar of one. The same rule the agenda rows use. */
   const solo = members.length <= 1;
+  const asks = asksAttendance({
+    members: members.length,
+    ownPlans: calendarId === OWN_PLANS_ID,
+    oneOff,
+  });
   const removal = deleteStep({
     status: event.status,
     solo,
@@ -502,11 +508,11 @@ export default function EventScreen() {
           </Card>
         ) : null}
 
-        {/* A calendar of one has nobody to answer to: putting it in your own
-            calendar IS the answer, and asking again turns a note to yourself
-            into a question. Not "is it private" — a two-person private calendar
-            still has someone waiting on your reply. */}
-        {solo ? null : (
+        {/* Asked everywhere but in your own plans, where putting it in the
+            calendar IS the answer, and on a one-off event nobody has accepted
+            yet. A calendar made to share asks even while you are the only one
+            in it (asksAttendance has the reasoning). */}
+        {!asks ? null : (
         <View style={{ gap: space.sm }}>
           <Text style={{ ...type.label, color: t.color.textMuted }}>Are you going?</Text>
           <RsvpControl
