@@ -436,7 +436,12 @@ Features drawn in the app with nothing behind them (hide for the alpha):
       a real tester's handle finds "Nobody matching"; adding says "Request sent. They will
       see it".
 - [ ] **The Invite button** flips to "invited" for an invite that went nowhere.
-- [ ] **Date polls** ("ask people"): slots and votes stay on the organiser's phone.
+- [ ] **Date polls** ("ask people"): slots and votes stay on the organiser's phone. The
+      time a poll settles on does reach everybody since 6 December (it was never sent
+      before, which is how an event ended up "Time TBC" with no poll and no way out), and
+      a closed poll can be reopened or re-timed from the event. Architecture §8.1, "Date
+      polls, as built". Tried on a signed-out simulator only: the edit reaching the server
+      and a second phone has not been seen.
 - [ ] **"Pick a time and invite"** one person to an event: `sendEventInvite` is local.
 - [ ] **Make owner / Make member**: `setMemberRole` changes one phone. No role route.
 - [ ] **"Your trip" arrival and departure**: `setMyAvailability` is local.

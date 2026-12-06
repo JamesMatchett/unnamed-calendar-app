@@ -92,6 +92,8 @@ export interface EventRow {
   updated_by: string | null;
   updated_at: string | null;
   scheduling_mode: SchedulingMode;
+  /** How the poll was being run when it was last closed. Null if it never was. */
+  poll_mode: "open" | "proposed" | null;
   sync_state: "synced" | "pending" | "failed";
 }
 
@@ -2290,6 +2292,15 @@ export const listSlotVotes = (eventId: string): SlotVoteRow[] =>
   ]);
 
 /**
+ * Closing a poll overwrites the one column that said who could add times to
+ * it, so the mode is copied aside first and reopenPoll can put the poll back
+ * as it was. SQLite reads the right-hand side before any column in the same
+ * UPDATE is written, so this sees the mode being replaced.
+ */
+const REMEMBER_POLL_MODE =
+  "poll_mode = CASE WHEN scheduling_mode = 'fixed' THEN poll_mode ELSE scheduling_mode END";
+
+/**
  * Start asking rather than deciding.
  *
  * The event keeps whatever time it had: an event with no time at all cannot be
@@ -2299,11 +2310,40 @@ export const listSlotVotes = (eventId: string): SlotVoteRow[] =>
  */
 export function startPoll(eventId: string, mode: SchedulingMode): void {
   getDb().runSync(
-    `UPDATE events SET scheduling_mode = ?, version = version + 1,
+    `UPDATE events SET ${REMEMBER_POLL_MODE}, scheduling_mode = ?, version = version + 1,
        updated_by = ?, updated_at = ?, sync_state = 'pending'
      WHERE event_id = ?`,
     [mode, CURRENT_USER_ID, new Date().toISOString(), eventId],
   );
+  notifyChanged();
+}
+
+/**
+ * Ask again, after the time was settled.
+ *
+ * The slots and votes were kept when the poll closed, so they come back as
+ * they were. The time goes back to undecided for everybody, which is why this
+ * is sent: a poll open on the organiser's phone under a time everyone else
+ * still reads as final is how two people turn up on different days.
+ *
+ * A poll closed before the mode was kept comes back as the organiser's own
+ * options, the narrower of the two, and the edit screen widens it.
+ */
+export function reopenPoll(eventId: string): void {
+  const db = getDb();
+  const now = new Date().toISOString();
+
+  db.withTransactionSync(() => {
+    db.runSync(
+      `UPDATE events SET scheduling_mode = COALESCE(poll_mode, 'proposed'),
+         precision = 'tbc', version = version + 1,
+         updated_by = ?, updated_at = ?, sync_state = 'pending'
+       WHERE event_id = ? AND scheduling_mode = 'fixed'`,
+      [CURRENT_USER_ID, now, eventId],
+    );
+    queueEventWrite(db, eventId, now);
+  });
+
   notifyChanged();
 }
 
@@ -2433,7 +2473,8 @@ export function chooseSlot(eventId: string, slotId: string): void {
   db.withTransactionSync(() => {
     db.runSync(
       `UPDATE events SET start_utc = ?, end_utc = ?, tz = ?, local_wall = ?,
-         precision = ?, scheduling_mode = 'fixed', version = version + 1,
+         precision = ?, ${REMEMBER_POLL_MODE}, scheduling_mode = 'fixed',
+         version = version + 1,
          updated_by = ?, updated_at = ?, sync_state = 'pending'
        WHERE event_id = ?`,
       [
@@ -2447,6 +2488,12 @@ export function chooseSlot(eventId: string, slotId: string): void {
         eventId,
       ],
     );
+
+    // The time is the one part of a poll the server holds, and it was never
+    // told: the event stayed "time to be confirmed" for everybody else, and
+    // the next answer the server gave about this event put that back on this
+    // phone too, with the poll already closed and nothing left to tap.
+    queueEventWrite(db, eventId, now);
 
     // Everyone who said they could make it is now going: they have already
     // answered the only question an RSVP asks, and making them answer it twice

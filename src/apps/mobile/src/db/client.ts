@@ -60,6 +60,7 @@ function addMissingColumns(database: SQLite.SQLiteDatabase): void {
     ["events", "updated_by", "TEXT"],
     ["events", "updated_at", "TEXT"],
     ["events", "scheduling_mode", "TEXT NOT NULL DEFAULT 'fixed'"],
+    ["events", "poll_mode", "TEXT"],
     ["device_links", "hash", "TEXT"],
     ["notifications", "notified_at", "TEXT"],
     // The version the SERVER last confirmed, as opposed to `version`, which

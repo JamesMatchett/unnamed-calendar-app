@@ -81,6 +81,9 @@ CREATE TABLE IF NOT EXISTS events (
   -- 'fixed' | 'proposed' | 'open'. Anything but fixed means the time is still
   -- being decided and the event carries candidate slots (§8.1).
   scheduling_mode  TEXT NOT NULL DEFAULT 'fixed',
+  -- 'proposed' | 'open': what scheduling_mode was when the poll was last
+  -- closed, so reopening it does not change who may add times. Phone only.
+  poll_mode        TEXT,
   rrule            TEXT,
   image_key        TEXT,
   -- 'synced' | 'pending' | 'failed'. Pending never blocks interaction (§5.6).
