@@ -97,6 +97,14 @@ export interface EventRow {
   /** How the poll was being run when it was last closed. Null if it never was. */
   poll_mode: "open" | "proposed" | null;
   sync_state: "synced" | "pending" | "failed";
+  /**
+   * Set only on a row that stands for an invite to a one-off event I have not
+   * answered: who asked. Such a row is not in the events table. It is drawn
+   * among my own plans so the invite sits on its day (decision 52), and it
+   * cannot be opened, edited or answered like an event: answering it is
+   * accepting or declining the invite. Absent on every real event.
+   */
+  invited_by?: string;
 }
 
 export interface MemberRow {
@@ -231,6 +239,85 @@ export function listMembers(calendarId: string, activeOnly = true): MemberRow[] 
   );
 }
 
+/**
+ * The one-off events I have been asked to and not answered, as rows.
+ *
+ * The owner chose that an invited person is in "only once you answer", so
+ * until then there is no membership and no event on this phone: only what
+ * the invite itself says, which is the title, the time, the place and who
+ * asked. That is enough to draw it on its day with the three answers under
+ * it, which is where somebody looks to decide.
+ *
+ * Only invites the server sent (`srv:`), and never one to a calendar I am
+ * already in: that event is here in its own right, and two rows with one id
+ * would be the same thing drawn twice.
+ */
+function invitedRows(): (EventRow & { calendar_name: string })[] {
+  const rows = getDb().getAllSync<{
+    invite_id: string;
+    event_id: string;
+    from_name: string;
+    title: string;
+    start_utc: string;
+    end_utc: string | null;
+    tz: string;
+    local_wall: string;
+    precision: EventRow["precision"];
+    location_name: string | null;
+  }>(
+    `SELECT i.* FROM event_invites i
+      WHERE i.invite_id LIKE ? AND i.status = 'pending' AND i.to_user = ?
+        AND NOT EXISTS (SELECT 1 FROM members m
+                         WHERE m.calendar_id = substr(i.invite_id, ?)
+                           AND m.user_id = ? AND m.status = 'active')
+      ORDER BY i.start_utc`,
+    [`${SERVER_INVITE}%`, CURRENT_USER_ID, SERVER_INVITE.length + 1, CURRENT_USER_ID],
+  );
+  if (rows.length === 0) return [];
+  const name = ownPlansName();
+  return rows.map((r) => ({
+    event_id: r.event_id,
+    calendar_id: r.invite_id.slice(SERVER_INVITE.length),
+    calendar_name: name,
+    title: r.title,
+    description: null,
+    start_utc: r.start_utc,
+    end_utc: r.end_utc,
+    tz: r.tz,
+    local_wall: r.local_wall,
+    precision: r.precision,
+    location_name: r.location_name,
+    location_address: null,
+    tickets_required: 0,
+    ticket_url: null,
+    status: "active",
+    created_by: "",
+    rrule: null,
+    image_key: null,
+    updated_by: null,
+    updated_at: null,
+    scheduling_mode: "fixed",
+    poll_mode: null,
+    sync_state: "synced",
+    invited_by: r.from_name,
+  }));
+}
+
+const byStart = <T extends { start_utc: string }>(rows: T[]): T[] =>
+  rows.sort((a, b) => (a.start_utc < b.start_utc ? -1 : a.start_utc > b.start_utc ? 1 : 0));
+
+/**
+ * What a calendar's own screens list: its events, and for my own plans the
+ * invites still waiting on me as well. Kept apart from listEvents, which
+ * counts and exports and must only ever return events that exist.
+ */
+export function listEventsAndInvites(calendarId: string): EventRow[] {
+  const events = listEvents(calendarId);
+  if (calendarId !== OWN_PLANS_ID) return events;
+  const invited = invitedRows();
+  return invited.length === 0 ? events : byStart([...events, ...invited]);
+}
+
 /** Access pattern 4, scoped to one calendar. */
 export function listEvents(calendarId: string): EventRow[] {
   const ids = shownIn(calendarId);
@@ -249,7 +336,8 @@ export function getEvent(eventId: string): EventRow | null {
 
 /** Access pattern 13: my upcoming events across every calendar. */
 export function listAgenda(limit = 100): (EventRow & { calendar_name: string })[] {
-  return placed(
+  const now = new Date().toISOString();
+  const events = placed(
     getDb().getAllSync<EventRow & { calendar_name: string }>(
       `SELECT e.*, c.name AS calendar_name
          FROM events e
@@ -258,9 +346,12 @@ export function listAgenda(limit = 100): (EventRow & { calendar_name: string })[
         WHERE m.status = 'active' AND c.status = 'active' AND e.start_utc >= ?
         ORDER BY e.start_utc
         LIMIT ?`,
-      [CURRENT_USER_ID, new Date().toISOString(), limit],
+      [CURRENT_USER_ID, now, limit],
     ),
   );
+  // What I have been asked to sits on its day among what I am going to.
+  const invited = invitedRows().filter((r) => r.start_utc >= now);
+  return invited.length === 0 ? events : byStart([...events, ...invited]).slice(0, limit);
 }
 
 export function listRsvps(eventId: string): RsvpRow[] {
@@ -1898,7 +1989,7 @@ export function listAgendaBetween(
   fromUtc: string,
   toUtc: string,
 ): (EventRow & { calendar_name: string })[] {
-  return placed(
+  const events = placed(
     getDb().getAllSync<EventRow & { calendar_name: string }>(
       `SELECT e.*, c.name AS calendar_name
          FROM events e
@@ -1910,6 +2001,8 @@ export function listAgendaBetween(
       [CURRENT_USER_ID, fromUtc, toUtc],
     ),
   );
+  const invited = invitedRows().filter((r) => r.start_utc >= fromUtc && r.start_utc < toUtc);
+  return invited.length === 0 ? events : byStart([...events, ...invited]);
 }
 
 export interface DayRsvpCounts {

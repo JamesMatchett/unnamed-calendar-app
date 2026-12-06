@@ -12,7 +12,7 @@ import { PresenceStrip } from "@/components/PresenceStrip";
 import { EmptyState } from "@/components/ui";
 import {
   getCalendar,
-  listEvents,
+  listEventsAndInvites,
   listMembers,
   listRsvpsForCalendar,
   presenceForDay,
@@ -54,7 +54,8 @@ export default function DayScreen() {
   }, []);
 
   const calendar = useQuery(`calendar:${calendarId}`, () => getCalendar(calendarId));
-  const events = useQuery(`events:${calendarId}`, () => listEvents(calendarId));
+  // With the invites still waiting on me, when this is my own plans.
+  const events = useQuery(`shown:${calendarId}`, () => listEventsAndInvites(calendarId));
   const members = useQuery(`members:${calendarId}`, () => listMembers(calendarId));
   const rsvps = useQuery(`rsvps:${calendarId}`, () => listRsvpsForCalendar(calendarId));
 

@@ -24,7 +24,7 @@ import {
   serverInviteCalendar,
 } from "@/db/repo";
 import { formatDateRange, formatDayShort, formatEventTime } from "@/lib/format";
-import { answerWaitingInvite } from "@/lib/invites";
+import { answerWaitingInvite, tellAnswer } from "@/lib/invites";
 import { shareMyLink } from "@/lib/share";
 import { useQuery } from "@/lib/useQuery";
 import { radius, space, type, useTheme } from "@/theme";
@@ -87,15 +87,7 @@ export default function PeopleScreen() {
       answerEventInvite(inviteId, accept);
       return;
     }
-    void answerWaitingInvite(calendarId, accept).then((outcome) => {
-      if (outcome.kind === "unreachable") {
-        Alert.alert("Can't reach Cal&der", "Check your connection and try again.");
-      } else if (outcome.kind === "signed-out") {
-        Alert.alert("Sign in first", "Sign in from Settings to answer this invite.");
-      } else if (outcome.kind === "gone") {
-        Alert.alert("This invite is no longer there", "The event may have been cancelled.");
-      }
-    });
+    void answerWaitingInvite(calendarId, accept).then(tellAnswer);
   };
 
   const showCode = () => router.push("/connect");

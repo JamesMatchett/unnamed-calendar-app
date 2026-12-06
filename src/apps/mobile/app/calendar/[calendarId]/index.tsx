@@ -22,7 +22,7 @@ import type { CalendarRow } from "@/db/repo";
 import { OWN_PLANS_ID } from "@/db/seed";
 import {
   getCalendar,
-  listEvents,
+  listEventsAndInvites,
   listMembers,
   listRsvpsForCalendar,
   listSentInvites,
@@ -47,7 +47,8 @@ export default function CalendarScreen() {
   }>();
 
   const calendar = useQuery(`calendar:${calendarId}`, () => getCalendar(calendarId));
-  const events = useQuery(`events:${calendarId}`, () => listEvents(calendarId));
+  // With the invites still waiting on me, when this is my own plans.
+  const events = useQuery(`shown:${calendarId}`, () => listEventsAndInvites(calendarId));
   const members = useQuery(`members:${calendarId}`, () => listMembers(calendarId));
   const rsvps = useQuery(`rsvps:${calendarId}`, () => listRsvpsForCalendar(calendarId));
   const me = useQuery(`me:${calendarId}`, () => myMembership(calendarId));
@@ -446,7 +447,7 @@ function DaySection({
   tz: string;
   collectAvailability: boolean;
   travelMode: CalendarRow["travel_mode"];
-  events: ReturnType<typeof listEvents>;
+  events: ReturnType<typeof listEventsAndInvites>;
   members: ReturnType<typeof listMembers>;
   rsvps: ReturnType<typeof listRsvpsForCalendar>;
   /** Flagged rather than hidden, so a mis-dated event is obvious and fixable. */

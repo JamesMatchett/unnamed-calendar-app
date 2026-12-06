@@ -122,14 +122,18 @@ export function DayBoard({
                   <Pressable
                     key={e.event_id}
                     onPress={() =>
-                      router.push({
-                        pathname: "/calendar/[calendarId]/event/[eventId]",
-                        params: {
-                          calendarId: e.calendar_id,
-                          eventId: e.event_id,
-                          from: "calendar",
-                        },
-                      })
+                      // An invite not yet answered has no event to open; it
+                      // is answered where it is listed.
+                      e.invited_by !== undefined
+                        ? router.push("/people")
+                        : router.push({
+                            pathname: "/calendar/[calendarId]/event/[eventId]",
+                            params: {
+                              calendarId: e.calendar_id,
+                              eventId: e.event_id,
+                              from: "calendar",
+                            },
+                          })
                     }
                     accessibilityRole="button"
                     style={{
