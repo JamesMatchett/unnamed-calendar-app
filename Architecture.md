@@ -732,6 +732,7 @@ Two notes on `lastUpdatedBy` and `allowSuggestions`:
 | 15 | Invites waiting for me at first sign-in | `Query PK=PENDING#{sha256(email)}` then claim into memberships |
 | 16 | Join requests awaiting my approval | `Query PK=CAL#{cid}, SK begins_with JOINREQ#` |
 | 17 | All recurring series in a calendar | `Query GSI1 PK=CAL#{cid}, SK begins_with SERIES#` |
+| 18 | One-off events I have been asked to | `Query PK=USER#{uid}, SK begins_with PENDINV#`, then for each one the calendar's `META`, the asker's `MEMBER#` and the calendar's first events, to drop any that no longer stands (§7.1, decision 50) |
 
 Pattern 11 was wrong until it was executed, and is worth keeping as a warning. It read
 `SK > CHG#{N:012d}`, which is a lexicographic bound with no upper limit — and `CHG#` sorts
@@ -1390,6 +1391,86 @@ departure), and a removed person asking again marks whatever request is already 
   a request records the link it came by, but nothing on screen says "this came by the old
   link".
 
+**As built, December 2026 (decision 50): a one-off event, and the people asked to it by
+name.** The owner asked for a second side to the "Add to which calendar?" sheet: an event
+that belongs to no calendar, for chosen friends. A link was proposed and turned down by
+the owner in these words: "A one off event shouldn't have a link, it should be in the app
+inviting existing friends". What was built is the direct invite of B below, for this one
+case, by handle.
+
+*The event has a calendar of its own, and nobody is shown it as one.* Events, RSVPs,
+tickets, the change feed and sync all hang off a calendar, so a one-off event is kept in
+one: the alternative was a second copy of each of those for events with no calendar. Which
+calendars these are is told by the id, `ONE` followed by a ULID (`newOneOffCalendarId`,
+`isOneOffCalendarId` in core), the way a person's own plans is told by `OWN` (decision 48).
+Nothing new is stored, and no phone or server has to be told. The server keeps
+`collectAvailability` and `allowMemberEvents` false for one on a create, and drops them and
+`allowMemberInvites` from an edit without refusing it.
+
+*No link.* Making or replacing a link for a one-off calendar is a 409, and a token whose
+item names one resolves to nothing, so a link item written by any other means is worth
+nothing either. The only way in is to be asked.
+
+*Asking is by handle.* The phone's friends are still a prototype kept on the phone
+(§7.3), so the server cannot be told "my friend Sam". It can be told `&sam`: the handle's
+claim (`HANDLE#{handle}`) names a user, and the claim is believed only if that user's
+profile still says that handle. The invite is `USER#{inviteeId}` / `PENDINV#{calendarId}`,
+the key §4.2 already set aside, written under a condition so the first asking stands.
+
+| Route | Who | What |
+|---|---|---|
+| `PUT /v1/calendars/{id}/invited/{handle}` | the one-off calendar's owner | Asks whoever holds the handle. Answers with their user id and name, and whether they are now invited or already in. 404 for a handle nobody holds, 409 for your own, and 409 for any calendar that is not a one-off |
+| `GET /v1/me/invites` | anybody signed in | The one-off events the caller has been asked to and may still accept: title, time, place and who asked. Soonest first |
+| `PUT /v1/me/invites/{id}` | the person asked | Accepts. Ends in `admit`, so the same refusals and the same member-never-owner rule as a link |
+| `DELETE /v1/me/invites/{id}` | the person asked | Declines, by deleting their own invite. Always answers the same, invite or no invite |
+
+*An invite stands only while there is something to be asked to.* It counts when the
+calendar is a one-off and active, the person who asked is still its owner, and it holds an
+event that has not been cancelled. Listing and accepting both check this at the moment of
+asking, so cancelling or deleting the event withdraws every invite to it with no further
+write, and an invite item written by any other means (to an ordinary calendar, to a
+person's own plans, or in the name of somebody who does not own the calendar) lets nobody
+in. A refusal to accept is the same bare 404 whatever the reason.
+
+*Approval is not asked for twice.* `joinNeedsApproval` is not consulted on accept: the
+owner naming the person was the approval. Removing a member deletes any invite still
+waiting under their id, for the reason a join request is deleted (above).
+
+*Not in the change feed.* The invite is in the invitee's partition, and the feed is the
+calendar's, so nothing about who has been asked reaches the calendar's members, and the
+phone fetches its waiting invites with the list route at each sync.
+
+*On the phone.* "Invite friends" lists the people the phone knows (friends, and requests
+sent, since nobody can yet accept one). Making the event queues three kinds of write in
+order: the calendar, the event, then one invite per person. The server's answer to an
+invite carries the person's real user id, and the phone moves its local stand-in
+(`local:{handle}`) over to it. The example people the app ships with are never sent: their
+ids are not ULIDs, so they cannot be anybody's, and the sheet and the event say so. A
+one-off calendar is left out of the Calendars list and every calendar picker, its events
+read "One-off event" where a calendar's name would be, and removing the event removes the
+calendar. An invite waiting on me is drawn under People beside the calendar invites.
+
+*Left out of this slice, on purpose:*
+
+- **Anybody with a handle can be asked, by anybody.** Friendship is not on the server, so
+  it cannot be required. What a stranger gains is an invite in somebody's People list
+  carrying a title, a time, a place and the asker's name: no membership, nothing read.
+  This is the first thing to narrow once §7.3 is on the server.
+- **The asker never hears a no.** Declining deletes the invite and writes nothing the
+  asker's phone is sent. They see "Not answered yet" until the event passes.
+- **One person's invite cannot be withdrawn**, short of removing the event.
+- **A guest cannot leave a one-off event on the phone.** There is no calendar screen to
+  leave from. The leave route would do it; nothing calls it for these.
+- **Nobody is notified.** An invite shows after the invitee's next sync (§7.5, §7.6).
+- **A build from before this change draws a one-off calendar in the Calendars list**, as
+  an ordinary calendar named after the event, because the kind is told by the id and an
+  older build does not look. That is builds 1 to 5.
+- **Nothing stops the maker adding a second event** to a one-off calendar through the API.
+  The phone never does. Everybody in the calendar would see it.
+- **"Pick a time and invite" on a person's page is still the older phone-only copy**: it
+  puts the event in my own plans and a copy in theirs, and reaches nobody. Moving it to
+  this would need the person to have a handle the server knows.
+
 **B. The direct invite** — addressed to a person by email or in-app username, and this is the
 one that solves the install problem. A pending invite is a *record*, not a link, so it
 survives the App Store: install cold, sign in with Google, and the invite is simply waiting.
@@ -1899,6 +1980,7 @@ assumption, and an amendment from a mistake.
 | 47 | An event's photo is an uploaded picture like a cover: set as `imageKey` by whoever may edit the event, read by every member of its calendar. The profile picture is not, because it belongs to an account and not a calendar, so who may see it is a separate decision | §3.4 |
 | 48 | A person's own plans is its own kind of calendar, told by its id (`OWN{userId}`) and by nothing stored: nobody is invited to it, it never collects arrivals, and it cannot be deleted. The server enforces what it can see (`collectAvailability` and `allowMemberInvites` stay false; a join route must refuse it); once signed in, every install of an account treats the derived calendar as its own plans | §4.3, §7 |
 | 49 | The invite link is an opaque random token made by the server, not a signed one: kept in `INVITE#{sha256(token)}` with the token itself so every inviter is shown the same link, live only while the calendar's `inviteId` names it, and never in the change feed. Joining takes the token alone, in a request body. Every way into a calendar ends in one function that refuses a person's own plans and always makes a member. Amends §7 | §7, §7.1 |
+| 50 | A one-off event is kept in a calendar of its own that is never shown as one, told by its id (`ONE` + ULID) and by nothing stored. It has no link and cannot be given one. People are asked to it by `&handle`, as a `PENDINV#` item under their own user, which counts only while the calendar is active, the asker still owns it and it holds an event that is not cancelled. Accepting ends in the same one function as every other way in. Friendship is not on the server yet, so anybody with a handle can be asked | §4.4, §7.1 |
 
 ---
 

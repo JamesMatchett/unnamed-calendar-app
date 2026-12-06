@@ -582,9 +582,13 @@ export default function EventScreen() {
               onPress={() =>
                 Alert.alert(
                   `Remove ${event.title}?`,
-                  solo
-                    ? "It goes for good. Nobody else can see it, so there is nobody to tell."
-                    : "It disappears from the calendar for everyone, along with everyone's answers. This can't be undone.",
+                  // A one-off event has no calendar to disappear from, and
+                  // one nobody has joined yet may still have invites out.
+                  oneOff
+                    ? "It goes for everyone you invited, along with their answers and any invite still waiting. This can't be undone."
+                    : solo
+                      ? "It goes for good. Nobody else can see it, so there is nobody to tell."
+                      : "It disappears from the calendar for everyone, along with everyone's answers. This can't be undone.",
                   [
                     { text: "Keep it", style: "cancel" },
                     {
