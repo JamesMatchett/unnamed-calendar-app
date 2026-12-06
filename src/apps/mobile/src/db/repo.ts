@@ -156,18 +156,59 @@ export function listCalendars(): CalendarListRow[] {
 }
 
 /**
+ * Where a one-off event is shown: in the person's own plans (decision 52).
+ *
+ * The owner's words: "a one off event should live in each person's 'my own
+ * plans' calendar". It is still KEPT in a calendar of its own (decision 50),
+ * because that is what lets several people hold one event with one set of
+ * answers, and because nobody but its owner may ever read an own-plans
+ * calendar (decision 48). So each guest's phone draws the one shared event
+ * among their own plans, and nothing is copied.
+ *
+ * Everything that asks "what is in this calendar?" goes through `shownIn`,
+ * so the own-plans screen, its day view and its card on the Calendars tab
+ * agree. An event row keeps its real `calendar_id`: opening it, answering it
+ * and editing it all still act on the calendar it is kept in.
+ */
+function myOneOffCalendarIds(): string[] {
+  return getDb()
+    .getAllSync<{ calendar_id: string }>(
+      `SELECT c.calendar_id FROM calendars c
+         JOIN members m ON m.calendar_id = c.calendar_id
+        WHERE m.user_id = ? AND m.status = 'active' AND c.status = 'active'`,
+      [CURRENT_USER_ID],
+    )
+    .map((r) => r.calendar_id)
+    .filter(isOneOffCalendarId);
+}
+
+/** The calendars whose contents are drawn as this one's. */
+const shownIn = (calendarId: string): string[] =>
+  calendarId === OWN_PLANS_ID ? [calendarId, ...myOneOffCalendarIds()] : [calendarId];
+
+const marks = (ids: readonly string[]): string => ids.map(() => "?").join(", ");
+
+/** The id of the calendar an event is drawn in, which is where "back" leads. */
+export const homeCalendarId = (calendarId: string): string =>
+  isOneOffCalendarId(calendarId) ? OWN_PLANS_ID : calendarId;
+
+/** Never empty: a phone that has somehow lost the row still names it. */
+export const ownPlansName = (): string => getCalendar(OWN_PLANS_ID)?.name ?? "My own plans";
+
+/**
  * What an event's row says it belongs to.
  *
- * The calendar's name, except for a one-off event: its calendar was named
- * after the event when it was made, which would read as the title twice, and
- * goes stale the first time the event is renamed.
+ * The calendar's name, except for a one-off event, which says the person's
+ * own plans: that is where it is drawn. Its own calendar was named after the
+ * event when it was made, which would read as the title twice.
  */
-export const ONE_OFF_LABEL = "One-off event";
-
-const placed = <T extends { calendar_id: string; calendar_name: string }>(rows: T[]): T[] =>
-  rows.map((row) =>
-    isOneOffCalendarId(row.calendar_id) ? { ...row, calendar_name: ONE_OFF_LABEL } : row,
+const placed = <T extends { calendar_id: string; calendar_name: string }>(rows: T[]): T[] => {
+  if (!rows.some((row) => isOneOffCalendarId(row.calendar_id))) return rows;
+  const name = ownPlansName();
+  return rows.map((row) =>
+    isOneOffCalendarId(row.calendar_id) ? { ...row, calendar_name: name } : row,
   );
+};
 
 export function getCalendar(calendarId: string): CalendarRow | null {
   return getDb().getFirstSync<CalendarRow>(
@@ -192,9 +233,10 @@ export function listMembers(calendarId: string, activeOnly = true): MemberRow[] 
 
 /** Access pattern 4, scoped to one calendar. */
 export function listEvents(calendarId: string): EventRow[] {
+  const ids = shownIn(calendarId);
   return getDb().getAllSync<EventRow>(
-    `SELECT * FROM events WHERE calendar_id = ? ORDER BY start_utc`,
-    [calendarId],
+    `SELECT * FROM events WHERE calendar_id IN (${marks(ids)}) ORDER BY start_utc`,
+    ids,
   );
 }
 
@@ -229,9 +271,10 @@ export function listRsvps(eventId: string): RsvpRow[] {
 }
 
 export function listRsvpsForCalendar(calendarId: string): RsvpRow[] {
+  const ids = shownIn(calendarId);
   return getDb().getAllSync<RsvpRow>(
-    "SELECT * FROM rsvps WHERE calendar_id = ?",
-    [calendarId],
+    `SELECT * FROM rsvps WHERE calendar_id IN (${marks(ids)})`,
+    ids,
   );
 }
 
