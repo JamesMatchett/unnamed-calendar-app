@@ -700,6 +700,13 @@ and `terraform.tfvars`, the repository variables and GitHub Environments.
 
 ### Done since
 
+- **"Are you going?" on a calendar of one** (6 December, decision 51, a trial the owner may
+  reverse). It was hidden whenever a calendar had one member, so every calendar a tester
+  made looked broken beside the example ones. Now only a person's own plans, and a one-off
+  event nobody has accepted, leave it out; the summary of who else is going still waits
+  for a second member. `asksAttendance` in core, used by the event screen and the agenda
+  rows. Run through `npm run verify` only, not seen on a phone.
+
 - **`src/packages/core`** — branded ULID ids, the time triple, every key builder, all item
   shapes, and the authorisation and RSVP-resolution rules. Typechecks clean under `strict` +
   `noUncheckedIndexedAccess` + `exactOptionalPropertyTypes`, and `npm test` runs 22 node:test

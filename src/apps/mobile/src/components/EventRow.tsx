@@ -1,5 +1,6 @@
 import { Ionicons } from "@expo/vector-icons";
 import type { RsvpStatus } from "@calder/core";
+import { asksAttendance, isOneOffCalendarId } from "@calder/core";
 import { Link } from "expo-router";
 import {
   ActivityIndicator,
@@ -19,7 +20,7 @@ import {
 } from "@/db/repo";
 import { useQuery } from "@/lib/useQuery";
 import { LOCAL_ONLY } from "@/config";
-import { CURRENT_USER_ID } from "@/db/seed";
+import { CURRENT_USER_ID, OWN_PLANS_ID } from "@/db/seed";
 import { formatEventTime } from "@/lib/format";
 import { useSyncing } from "@/lib/useSyncing";
 import { radius, space, type, useTheme } from "@/theme";
@@ -87,6 +88,11 @@ export function EventRow({
   // A calendar of one. Not "is it private": a two-person private calendar still
   // has somebody to answer to.
   const solo = members.length <= 1;
+  const asks = asksAttendance({
+    members: members.length,
+    ownPlans: event.calendar_id === OWN_PLANS_ID,
+    oneOff: isOneOffCalendarId(event.calendar_id),
+  });
   const syncing = useSyncing();
 
   return (
@@ -195,15 +201,16 @@ export function EventRow({
         <Text style={{ ...type.caption, color: t.color.danger }}>Cancelled</Text>
       ) : null}
 
-      {/* Nobody RSVPs to themselves.
-          
-          On a calendar with one member, putting something in it IS the
-          decision: three buttons asking whether you are going to your own
-          dentist appointment is a question with one answer, and a summary
-          reading "nobody replied" about a party of one is worse. Attendance
-          returns the moment there is somebody else to attend with. */}
-      {solo ? null : (
+      {/* Nobody RSVPs to themselves in their own plans: putting something
+          there IS the decision, and three buttons asking whether you are
+          going to your own dentist appointment is a question with one
+          answer. A calendar made to share does ask, even before anybody
+          else has joined (asksAttendance has the reasoning). The summary of
+          who else is going waits for somebody else: "nobody replied" about
+          a party of one is worse than nothing. */}
+      {!asks ? null : (
       <View style={{ gap: space.sm }}>
+        {solo ? null : (
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
           <AvatarStack names={goingNames} />
           <Text
@@ -213,6 +220,7 @@ export function EventRow({
             {summarise(tally.going, tally.maybe, tally.noResponse)}
           </Text>
         </View>
+        )}
 
         <RsvpControl
           compact

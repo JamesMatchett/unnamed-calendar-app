@@ -130,3 +130,25 @@ export function tallyRsvps(
     tickets,
   };
 }
+
+/**
+ * Whether an event asks the person looking at it "Are you going?".
+ *
+ * With somebody else in the calendar, always. Alone, it depends on what the
+ * calendar is for. Their own plans are a diary: putting the dentist in it IS
+ * the answer, and three buttons asking whether they are going is a question
+ * with one answer. A one-off event they have asked people to is theirs by
+ * definition, and the list of who was invited stands in its place. But a
+ * calendar they made to share is alone only because nobody has joined yet,
+ * and hiding the question there made new calendars look broken beside the
+ * example ones, which arrive with members (owner, 6 December 2026, to be
+ * tried and possibly reversed).
+ *
+ * Who else is going is a different question, and stays hidden until there is
+ * somebody else.
+ */
+export const asksAttendance = (calendar: {
+  readonly members: number;
+  readonly ownPlans: boolean;
+  readonly oneOff: boolean;
+}): boolean => calendar.members > 1 || !(calendar.ownPlans || calendar.oneOff);
