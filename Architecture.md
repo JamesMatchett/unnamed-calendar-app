@@ -1450,6 +1450,20 @@ one-off calendar is left out of the Calendars list and every calendar picker, it
 read "One-off event" where a calendar's name would be, and removing the event removes the
 calendar. An invite waiting on me is drawn under People beside the calendar invites.
 
+*Where it is drawn (decision 52, December 2026).* Not as "One-off event" any more. The
+owner: "a one off event should live in each person's 'my own plans' calendar". On the phone
+`listEvents` and `listRsvpsForCalendar` answer for the own-plans calendar with the one-off
+calendars the person is in as well, so the own-plans screen, its day view and its board
+list them; an agenda row and the event's header carry the own-plans calendar's name, and
+the event links back there. Each row keeps its real calendar id, so opening, answering and
+editing still act on the calendar it is kept in. Nothing changed on the server. Still to
+come, in this order: a waiting invite drawn in own plans, where answering it accepts
+(the owner chose "only once you answer" over being added at once); any guest able to
+invite and to leave; and moving the event into a shared calendar, where guests who are not
+in that calendar keep it in their own plans and the server copies changes of title, time
+and place across. Telling the shared calendar's members about a move was left out of the
+first version on my advice, not yet confirmed by the owner.
+
 *Left out of this slice, on purpose:*
 
 - **Anybody with a handle can be asked, by anybody.** Friendship is not on the server, so
@@ -2003,6 +2017,7 @@ assumption, and an amendment from a mistake.
 | 48 | A person's own plans is its own kind of calendar, told by its id (`OWN{userId}`) and by nothing stored: nobody is invited to it, it never collects arrivals, and it cannot be deleted. The server enforces what it can see (`collectAvailability` and `allowMemberInvites` stay false; a join route must refuse it); once signed in, every install of an account treats the derived calendar as its own plans | §4.3, §7 |
 | 49 | The invite link is an opaque random token made by the server, not a signed one: kept in `INVITE#{sha256(token)}` with the token itself so every inviter is shown the same link, live only while the calendar's `inviteId` names it, and never in the change feed. Joining takes the token alone, in a request body. Every way into a calendar ends in one function that refuses a person's own plans and always makes a member. Amends §7 | §7, §7.1 |
 | 50 | A one-off event is kept in a calendar of its own that is never shown as one, told by its id (`ONE` + ULID) and by nothing stored. It has no link and cannot be given one. People are asked to it by `&handle`, as a `PENDINV#` item under their own user, which counts only while the calendar is active, the asker still owns it and it holds an event that is not cancelled. Accepting ends in the same one function as every other way in. Friendship is not on the server yet, so anybody with a handle can be asked | §4.4, §7.1 |
+| 52 | A one-off event is DRAWN in each guest's own plans and still KEPT in its own hidden calendar (decision 50). The owner asked for it to "live in each person's 'my own plans' calendar"; a copy per person would have to be kept in step, and sharing an own-plans calendar would let guests read each other's diaries (decision 48), so each phone lists the one shared event among its owner's plans and nothing is copied. An invited person is in only once they answer. Later slices, agreed in outline and not built: any guest may invite, and the event may be moved to a shared calendar, where guests who are not members keep it in their own plans. (51 is the RSVP trial, in its own pull request) | §7.1 |
 
 ---
 

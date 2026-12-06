@@ -700,6 +700,18 @@ and `terraform.tfvars`, the repository variables and GitHub Environments.
 
 ### Done since
 
+- **One-off events are drawn in My own plans** (6 December, decision 52; Architecture §7.1
+  "Where it is drawn"). The owner redesigned one-off events on top of decision 50: the
+  event shows in each guest's own plans, anybody invited can invite others, and it can be
+  moved to a shared calendar. This is the first of four slices and is phone only: the
+  storage is unchanged, the own-plans screens list the one-off events the person is in,
+  and the "One-off event" label is gone. Seen on a signed-out simulator with a one-off
+  event put straight into the database: the agenda row, the event's header and link, and
+  the own-plans list. Not seen: a guest's phone, or an event made through the sheet on
+  this build. Not built: slices 2 to 4 (waiting invites in own plans, guests inviting and
+  leaving, the move to a shared calendar). The device-calendar sync screens still group
+  these under "One-off events".
+
 - **`src/packages/core`** — branded ULID ids, the time triple, every key builder, all item
   shapes, and the authorisation and RSVP-resolution rules. Typechecks clean under `strict` +
   `noUncheckedIndexedAccess` + `exactOptionalPropertyTypes`, and `npm test` runs 22 node:test
