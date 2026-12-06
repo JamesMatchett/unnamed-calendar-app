@@ -470,11 +470,15 @@ False statements on screen:
 - [ ] **"Clear everything"** says it cannot be undone; synced calendars come back and
       unsent changes are lost. It and "Load example calendars" are in the release build
       ungated (`app/settings.tsx:160`). Hide the group or fix the copy.
-- [ ] **The sync banner tells a signed-in tester to sign in**, through a Settings row that
+- [x] **The sync banner told a signed-in tester to sign in**, through a Settings row that
       does not exist ("Replay the first run"; the row is "Show the welcome again"). It
-      appears whenever the phone is offline with a token over an hour old, because
-      `getIdToken` cannot tell "no network" from "refused" (`auth.ts:283-287`,
-      `components/ui.tsx:163`).
+      appeared whenever the hourly token renewal missed, because `getIdToken` could not
+      tell "no network" from "refused". Fixed 6 December: `idToken()` in `auth.ts` says
+      which, the banner is the count alone until sync has been failing for a minute (and,
+      unless signed out, three attempts running; `syncTrouble` in core), and the row is
+      named correctly. The same change replaced an accidental retry every second and a
+      half with a spaced one (`useServerSync.ts`). Run through `npm run verify` only: not
+      yet seen on a phone, signed in or out.
 - [ ] **The import screen says other members can see imported events.** They never leave
       the phone (`app/sync/import.tsx:295-300`).
 
