@@ -1563,6 +1563,28 @@ keeps that visible rather than silent.
 Suggestions are **visible to all members** but actionable only by the author, so three people
 do not independently suggest the same fix.
 
+**Date polls, as built (December 2026).** Nothing above describes them, and the code cites
+this section, so what exists is written down here. A poll is an event whose time is still
+`tbc` on the server, plus candidate slots and votes that live **only on the organiser's
+phone** (`event_slots`, `slot_votes`, and `events.scheduling_mode`: `fixed`, `proposed` or
+`open`). The server has no slot or vote items and no route for them, so nobody else can
+answer yet; that is listed under "Before real users" in `memory.md`.
+
+What does cross the wire is the event's own time, because that is all the server holds:
+
+- **Settling** ("Go with this one") is an ordinary event edit. The chosen slot becomes the
+  event's time and the edit is queued like any other. Until 6 December 2026 it was written
+  to the phone and never sent: everyone else kept "Time TBC", and the server's copy could
+  replace the organiser's, leaving an event with no time and no poll.
+- **Reopening** is also an event edit, back to `tbc`, by whoever may edit the event. The
+  slots and votes were kept when the poll closed and come back as they were. Who could add
+  times is kept in a phone-only column, `events.poll_mode`, written whenever
+  `scheduling_mode` stops being a poll; a poll closed before that column existed reopens as
+  the organiser's own options, the narrower of the two.
+- An event that is `tbc` with no poll running is what every poll looks like on a second
+  phone. Whoever may edit it is offered "Start a poll" and "Set the time" there, so the
+  state is never a dead end.
+
 ### 8.2 Cancel, then delete
 
 Events are not deleted outright. The lifecycle is `active → cancelled → deleted`, and

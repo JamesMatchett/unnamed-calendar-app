@@ -30,6 +30,7 @@ import {
   listSlotVotes,
   listSlots,
   myMembership,
+  reopenPoll,
   resolveForUser,
   setEventCancelled,
   setMyTicketStatus,
@@ -108,6 +109,13 @@ export default function EventScreen() {
       role: me?.role ?? null,
       status: "active",
     }),
+  });
+  /** Whether the time is theirs to settle, unsettle or set. */
+  const mayEdit = canEditEvent({
+    createdBy: event.created_by,
+    userId: CURRENT_USER_ID,
+    role: me?.role ?? null,
+    status: event.status,
   });
   // Tickets one member is holding for another count as that person's own,
   // everywhere this screen asks who is sorted (decision 46).
@@ -304,12 +312,7 @@ export default function EventScreen() {
             slots={slots}
             votes={slotVotes}
             members={members}
-            canDecide={canEditEvent({
-              createdBy: event.created_by,
-              userId: CURRENT_USER_ID,
-              role: me?.role ?? null,
-              status: event.status,
-            })}
+            canDecide={mayEdit}
             isEventOwner={event.created_by === CURRENT_USER_ID}
             myRole={me?.role ?? null}
             onAddSlot={() =>
@@ -319,6 +322,38 @@ export default function EventScreen() {
               })
             }
           />
+        ) : mayEdit && (slots.length > 0 || event.precision === "tbc") ? (
+          // A closed poll needs a way back. Choosing a time used to be final:
+          // the poll left the screen and nothing here said it could be asked
+          // again, or that the pencil was where the time is changed. And an
+          // event left with no time and no poll (which is how every poll
+          // looks on a second phone, the votes being kept on the first) had
+          // nothing on it to tap at all.
+          <View style={{ gap: space.xs }}>
+            <Muted>
+              {event.precision === "tbc" ? "No time has been set." : "The poll is closed."}
+            </Muted>
+            <View style={{ flexDirection: "row", gap: space.lg }}>
+              <Pressable onPress={() => reopenPoll(eventId)} accessibilityRole="button">
+                <Text style={{ ...type.label, color: t.color.accent }}>
+                  {slots.length > 0 ? "Reopen the poll" : "Start a poll"}
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() =>
+                  router.push({
+                    pathname: "/calendar/[calendarId]/event/edit/[eventId]",
+                    params: { calendarId, eventId, when: "time" },
+                  })
+                }
+                accessibilityRole="button"
+              >
+                <Text style={{ ...type.label, color: t.color.accent }}>
+                  {event.precision === "tbc" ? "Set the time" : "Change the time"}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
         ) : null}
 
         {event.description ? (
