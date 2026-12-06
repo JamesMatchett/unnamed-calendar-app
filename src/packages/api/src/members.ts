@@ -8,7 +8,7 @@
  */
 
 import type { CalendarId, Instant, MemberStatus, MembershipItem, UserId } from "@calder/core";
-import { SK, SK_PREFIX, calendarPk, isOwner, leavingWouldOrphan } from "@calder/core";
+import { SK, SK_PREFIX, calendarPk, isOwner, leavingWouldOrphan, userPk } from "@calder/core";
 import type { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 import { DeleteCommand, GetCommand, QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 
@@ -91,6 +91,14 @@ export async function removeMember(
     new DeleteCommand({
       TableName: table,
       Key: { PK: calendarPk(calendarId), SK: SK.joinRequest(userId) },
+    }),
+  );
+  // And an invite by name that is still waiting for them (decision 50), for
+  // the same reason: it would be their own one tap from coming back.
+  await db.send(
+    new DeleteCommand({
+      TableName: table,
+      Key: { PK: userPk(userId), SK: SK.pendingInviteForUser(calendarId) },
     }),
   );
 

@@ -30,8 +30,10 @@ import {
   classifyPresence,
   isActionable,
   isDeviceOnlyCover,
+  isOneOffCalendarId,
   newCalendarId,
   newEventId,
+  newOneOffCalendarId,
   resolveRsvp,
   surfaceFor,
   syncHash,
@@ -130,18 +132,40 @@ export interface CalendarListRow extends CalendarRow {
  * loading every event of every calendar to count them.
  */
 export function listCalendars(): CalendarListRow[] {
-  return getDb().getAllSync<CalendarListRow>(
-    `SELECT c.*, m.role AS my_role,
-            (SELECT COUNT(*) FROM events e WHERE e.calendar_id = c.calendar_id) AS event_count,
-            (SELECT MAX(COALESCE(e.end_utc, e.start_utc)) FROM events e
-              WHERE e.calendar_id = c.calendar_id) AS last_event_end
-       FROM calendars c
-       JOIN members m ON m.calendar_id = c.calendar_id
-      WHERE m.user_id = ? AND m.status = 'active' AND c.status = 'active'
-      ORDER BY c.mode = 'continuous', COALESCE(c.start_date, '9999'), c.name`,
-    [CURRENT_USER_ID],
+  return (
+    getDb()
+      .getAllSync<CalendarListRow>(
+        `SELECT c.*, m.role AS my_role,
+                (SELECT COUNT(*) FROM events e WHERE e.calendar_id = c.calendar_id) AS event_count,
+                (SELECT MAX(COALESCE(e.end_utc, e.start_utc)) FROM events e
+                  WHERE e.calendar_id = c.calendar_id) AS last_event_end
+           FROM calendars c
+           JOIN members m ON m.calendar_id = c.calendar_id
+          WHERE m.user_id = ? AND m.status = 'active' AND c.status = 'active'
+          ORDER BY c.mode = 'continuous', COALESCE(c.start_date, '9999'), c.name`,
+        [CURRENT_USER_ID],
+      )
+      // A one-off event has a calendar behind it and is never drawn as one
+      // (decision 50). Left out here, so every list of calendars built on
+      // this one leaves it out: the Calendars tab, and every "which
+      // calendar?" picker.
+      .filter((c) => !isOneOffCalendarId(c.calendar_id))
   );
 }
+
+/**
+ * What an event's row says it belongs to.
+ *
+ * The calendar's name, except for a one-off event: its calendar was named
+ * after the event when it was made, which would read as the title twice, and
+ * goes stale the first time the event is renamed.
+ */
+export const ONE_OFF_LABEL = "One-off event";
+
+const placed = <T extends { calendar_id: string; calendar_name: string }>(rows: T[]): T[] =>
+  rows.map((row) =>
+    isOneOffCalendarId(row.calendar_id) ? { ...row, calendar_name: ONE_OFF_LABEL } : row,
+  );
 
 export function getCalendar(calendarId: string): CalendarRow | null {
   return getDb().getFirstSync<CalendarRow>(
@@ -181,15 +205,17 @@ export function getEvent(eventId: string): EventRow | null {
 
 /** Access pattern 13: my upcoming events across every calendar. */
 export function listAgenda(limit = 100): (EventRow & { calendar_name: string })[] {
-  return getDb().getAllSync<EventRow & { calendar_name: string }>(
-    `SELECT e.*, c.name AS calendar_name
-       FROM events e
-       JOIN calendars c ON c.calendar_id = e.calendar_id
-       JOIN members m ON m.calendar_id = e.calendar_id AND m.user_id = ?
-      WHERE m.status = 'active' AND c.status = 'active' AND e.start_utc >= ?
-      ORDER BY e.start_utc
-      LIMIT ?`,
-    [CURRENT_USER_ID, new Date().toISOString(), limit],
+  return placed(
+    getDb().getAllSync<EventRow & { calendar_name: string }>(
+      `SELECT e.*, c.name AS calendar_name
+         FROM events e
+         JOIN calendars c ON c.calendar_id = e.calendar_id
+         JOIN members m ON m.calendar_id = e.calendar_id AND m.user_id = ?
+        WHERE m.status = 'active' AND c.status = 'active' AND e.start_utc >= ?
+        ORDER BY e.start_utc
+        LIMIT ?`,
+      [CURRENT_USER_ID, new Date().toISOString(), limit],
+    ),
   );
 }
 
@@ -1250,6 +1276,308 @@ export function createEvent(calendarId: string, input: NewEvent): string {
   return eventId;
 }
 
+// --- a one-off event, and the people asked to it (decision 50) ---------------
+//
+// An event in none of your calendars, made to ask chosen people to. It has a
+// calendar of its own behind it, because that is what the server shares, and
+// no screen draws that calendar as one (isOneOffCalendarId in core).
+
+/** Somebody who can be picked: a person you have added, by code or by handle. */
+export interface InvitablePerson {
+  user_id: string;
+  handle: string;
+  display_name: string;
+  /** One of the example people, who exist on this phone and nowhere else. */
+  example: boolean;
+}
+
+/**
+ * The example people have ids no account can have: they are written like
+ * ULIDs and spell a name, with letters a ULID never uses. So this cannot be
+ * true of anybody real.
+ */
+export const isExamplePerson = (userId: string): boolean => userId.startsWith("01JC0USER");
+
+/**
+ * Everybody you have added, whether or not they have answered.
+ *
+ * Both, because a friend request does not leave this phone yet: somebody
+ * added by their code stays "request sent" for good, and they are exactly who
+ * you would want to ask. What reaches them is their handle, which the code
+ * carried and the server can look up.
+ */
+export function listInvitablePeople(): InvitablePerson[] {
+  return getDb()
+    .getAllSync<{ user_id: string; handle: string; display_name: string }>(
+      `SELECT d.user_id, d.handle, d.display_name
+         FROM friends f JOIN directory d ON d.user_id = f.user_id
+        WHERE f.status IN ('accepted', 'pending_out') AND d.user_id != ?
+        ORDER BY d.display_name`,
+      [CURRENT_USER_ID],
+    )
+    .map((row) => ({ ...row, example: isExamplePerson(row.user_id) }));
+}
+
+/**
+ * Make a one-off event and ask people to it.
+ *
+ * Three kinds of write, queued in the order the server needs them: the
+ * calendar behind the event, the event, then one invite for each person. The
+ * queue is drained in the order of `queued_at`, and these are all made in the
+ * same instant, so each is given its own millisecond. An invite sent before
+ * its calendar would be refused and dropped.
+ *
+ * Somebody is asked by their handle, which is all this phone knows of them
+ * that the server also knows. The example people are written down as asked
+ * and nothing is sent: they exist on this phone alone, like the example
+ * calendars, and a handle of theirs might be a real person's.
+ */
+export function createOneOffEvent(input: NewEvent, guestIds: readonly string[]): {
+  calendarId: string;
+  eventId: string;
+} {
+  const db = getDb();
+  const calendarId = newOneOffCalendarId();
+  const at = Date.now();
+  const stamp = (offset: number): string => new Date(at + offset).toISOString();
+  const now = stamp(0);
+
+  // What the server will make of it whatever is sent (createCalendar in the
+  // API): nobody arrives, and only whoever made it adds to it.
+  const settings = {
+    name: input.title.trim(),
+    mode: "continuous" as const,
+    defaultTz: input.tz,
+    collectAvailability: false,
+    allowMemberEvents: false,
+    travelMode: "plane" as const,
+    isPrivate: false,
+  };
+
+  db.withTransactionSync(() => {
+    db.runSync(
+      `INSERT INTO calendars (calendar_id, name, description, mode, start_date, end_date,
+         default_tz, collect_availability, travel_mode, require_approval,
+         allow_member_invites, allow_member_events, is_private, cover_image,
+         status, created_by, created_at, last_seq)
+       VALUES (?,?,NULL,'continuous',NULL,NULL,?,0,'plane',1,0,0,0,NULL,'active',?,?,0)`,
+      [calendarId, settings.name, settings.defaultTz, CURRENT_USER_ID, now],
+    );
+    db.runSync(
+      `INSERT INTO members (calendar_id, user_id, role, status, display_name, joined_at)
+       VALUES (?,?, 'owner', 'active', ?, ?)`,
+      [calendarId, CURRENT_USER_ID, getProfile().displayName, now],
+    );
+    db.runSync(
+      `INSERT INTO mutation_queue (mutation_id, calendar_id, method, path, body, queued_at)
+       VALUES (?,?, 'PUT', ?, ?, ?)`,
+      [`create:${calendarId}`, calendarId, `/v1/calendars/${calendarId}`, JSON.stringify(settings), now],
+    );
+  });
+
+  // Its own transaction, as everywhere an event is made.
+  const eventId = createEvent(calendarId, input);
+
+  db.withTransactionSync(() => {
+    db.runSync("UPDATE mutation_queue SET queued_at = ? WHERE mutation_id = ?", [
+      stamp(1),
+      `event:${eventId}`,
+    ]);
+    guestIds.forEach((userId, index) => {
+      const person = db.getFirstSync<{ handle: string }>(
+        "SELECT handle FROM directory WHERE user_id = ?",
+        [userId],
+      );
+      if (!person || userId === CURRENT_USER_ID) return;
+      db.runSync(
+        `INSERT INTO sent_invites (calendar_id, user_id, invited_at) VALUES (?,?,?)
+         ON CONFLICT (calendar_id, user_id) DO NOTHING`,
+        [calendarId, userId, now],
+      );
+      if (isExamplePerson(userId)) return;
+      db.runSync(
+        `INSERT OR REPLACE INTO mutation_queue (mutation_id, calendar_id, method, path, body, queued_at)
+         VALUES (?,?, 'PUT', ?, '{}', ?)`,
+        [
+          askedMutationId(calendarId, person.handle),
+          calendarId,
+          `/v1/calendars/${calendarId}/invited/${person.handle}`,
+          stamp(2 + index),
+        ],
+      );
+    });
+  });
+
+  notifyChanged();
+  return { calendarId, eventId };
+}
+
+const askedMutationId = (calendarId: string, handle: string): string =>
+  `invited:${calendarId}:${handle}`;
+
+/** Somebody asked to a one-off event who has not come in. */
+export interface AskedRow {
+  user_id: string;
+  display_name: string;
+  handle: string;
+  /** False while the invite is still waiting to leave this phone. */
+  sent: boolean;
+}
+
+/**
+ * Who was asked to a one-off event and is not in it yet.
+ *
+ * Whoever has said yes is a member by then and is drawn with everybody else
+ * who is coming, so this is only the people still to answer. A no is not
+ * heard of: the invite is theirs and declining it deletes it, with nothing
+ * written anywhere this phone is sent.
+ */
+export function listAsked(calendarId: string): AskedRow[] {
+  return getDb()
+    .getAllSync<{ user_id: string; display_name: string; handle: string; queued: number }>(
+      `SELECT s.user_id, d.display_name, d.handle,
+              EXISTS (SELECT 1 FROM mutation_queue q
+                       WHERE q.mutation_id = 'invited:' || s.calendar_id || ':' || d.handle) AS queued
+         FROM sent_invites s JOIN directory d ON d.user_id = s.user_id
+        WHERE s.calendar_id = ?
+          AND NOT EXISTS (SELECT 1 FROM members m
+                           WHERE m.calendar_id = s.calendar_id AND m.user_id = s.user_id
+                             AND m.status = 'active')
+        ORDER BY d.display_name`,
+      [calendarId],
+    )
+    .map((row) => ({
+      user_id: row.user_id,
+      display_name: row.display_name,
+      handle: row.handle,
+      sent: row.queued === 0,
+    }));
+}
+
+/**
+ * The server found the person a handle belongs to.
+ *
+ * Until now this phone knew them by the id it made up when their code was
+ * scanned (rememberScannedPerson). The server's answer is who they are, so
+ * every row that named the made-up id is moved to the real one. That is what
+ * lets their membership, when they say yes and it arrives through the feed,
+ * be recognised as the person who was asked.
+ *
+ * The name is the server's too, when it has one: the one this phone held was
+ * whatever the code claimed.
+ *
+ * Not inside a transaction: rekeyUser runs its own.
+ */
+export function adoptInvited(invited: { userId: string; handle: string; displayName: string }): void {
+  const db = getDb();
+  const known = db.getFirstSync<{ user_id: string }>(
+    "SELECT user_id FROM directory WHERE handle = ?",
+    [invited.handle],
+  );
+  if (!known || isExamplePerson(known.user_id)) return;
+  if (known.user_id !== invited.userId) rekeyUser(db, known.user_id, invited.userId);
+  if (invited.displayName.trim() !== "") {
+    db.runSync("UPDATE directory SET display_name = ? WHERE user_id = ?", [
+      invited.displayName.trim(),
+      invited.userId,
+    ]);
+  }
+}
+
+/**
+ * An invite the server would not take: nobody has that handle.
+ *
+ * The person is no longer drawn as asked, because they were not. Returns
+ * what to call them, so whoever asked can be told; null when this phone has
+ * no such invite written down.
+ */
+export function forgetAsked(calendarId: string, handle: string): string | null {
+  const db = getDb();
+  const person = db.getFirstSync<{ user_id: string; display_name: string }>(
+    `SELECT d.user_id, d.display_name FROM sent_invites s
+       JOIN directory d ON d.user_id = s.user_id
+      WHERE s.calendar_id = ? AND d.handle = ?`,
+    [calendarId, handle],
+  );
+  if (!person) return null;
+  db.runSync("DELETE FROM sent_invites WHERE calendar_id = ? AND user_id = ?", [
+    calendarId,
+    person.user_id,
+  ]);
+  return person.display_name;
+}
+
+/** An invite to a one-off event that is waiting for MY answer, from the server. */
+export interface WaitingInvite {
+  calendarId: string;
+  eventId: string;
+  title: string;
+  time: {
+    startUtc: string;
+    endUtc?: string;
+    tz: string;
+    localWall: string;
+    precision: "datetime" | "date" | "tbc";
+  };
+  locationName?: string;
+  invitedByName: string;
+  invitedAt: string;
+}
+
+const SERVER_INVITE = "srv:";
+
+/** The calendar a waiting invite is for, or null for one made on this phone. */
+export const serverInviteCalendar = (inviteId: string): string | null =>
+  inviteId.startsWith(SERVER_INVITE) ? inviteId.slice(SERVER_INVITE.length) : null;
+
+/**
+ * Keep exactly the invites the server says are waiting.
+ *
+ * They go in the table the People screen already draws "Waiting for you"
+ * from, so an invite from the server appears there, and counts towards the
+ * badge, with nothing new to draw. Told apart by their id, which names the
+ * calendar. Replaced whole each time: one that was withdrawn, or answered on
+ * another phone, is simply not in the next answer.
+ */
+export function replaceWaitingInvites(invites: readonly WaitingInvite[]): void {
+  const db = getDb();
+  db.withTransactionSync(() => {
+    db.runSync("DELETE FROM event_invites WHERE invite_id LIKE ?", [`${SERVER_INVITE}%`]);
+    for (const invite of invites) {
+      db.runSync(
+        `INSERT INTO event_invites
+           (invite_id, event_id, from_user, from_name, to_user, title, start_utc, end_utc,
+            tz, local_wall, precision, location_name, status, sent_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'pending',?)`,
+        [
+          `${SERVER_INVITE}${invite.calendarId}`,
+          invite.eventId,
+          "",
+          invite.invitedByName.trim() === "" ? "Someone" : invite.invitedByName,
+          CURRENT_USER_ID,
+          invite.title,
+          invite.time.startUtc,
+          invite.time.endUtc ?? null,
+          invite.time.tz,
+          invite.time.localWall,
+          invite.time.precision,
+          invite.locationName ?? null,
+          invite.invitedAt,
+        ],
+      );
+    }
+  });
+  notifyChanged();
+}
+
+/** An invite from the server that has been answered, so it stops being drawn. */
+export function forgetWaitingInvite(calendarId: string): void {
+  getDb().runSync("DELETE FROM event_invites WHERE invite_id = ?", [
+    `${SERVER_INVITE}${calendarId}`,
+  ]);
+  notifyChanged();
+}
+
 /**
  * Two people adding the same gig is the most common annoyance in a shared
  * calendar, so it is caught at the moment of typing rather than left to be
@@ -1525,15 +1853,17 @@ export function listAgendaBetween(
   fromUtc: string,
   toUtc: string,
 ): (EventRow & { calendar_name: string })[] {
-  return getDb().getAllSync<EventRow & { calendar_name: string }>(
-    `SELECT e.*, c.name AS calendar_name
-       FROM events e
-       JOIN calendars c ON c.calendar_id = e.calendar_id
-       JOIN members m ON m.calendar_id = e.calendar_id AND m.user_id = ?
-      WHERE m.status = 'active' AND c.status = 'active'
-        AND e.start_utc >= ? AND e.start_utc < ?
-      ORDER BY e.start_utc`,
-    [CURRENT_USER_ID, fromUtc, toUtc],
+  return placed(
+    getDb().getAllSync<EventRow & { calendar_name: string }>(
+      `SELECT e.*, c.name AS calendar_name
+         FROM events e
+         JOIN calendars c ON c.calendar_id = e.calendar_id
+         JOIN members m ON m.calendar_id = e.calendar_id AND m.user_id = ?
+        WHERE m.status = 'active' AND c.status = 'active'
+          AND e.start_utc >= ? AND e.start_utc < ?
+        ORDER BY e.start_utc`,
+      [CURRENT_USER_ID, fromUtc, toUtc],
+    ),
   );
 }
 
@@ -2538,7 +2868,8 @@ export function sharedCalendars(userId: string): (CalendarRow & {
         AND c.status = 'active'
       ORDER BY c.mode, c.name`,
     [CURRENT_USER_ID, userId],
-  );
+    // Calendars, so not the one behind a one-off event you both went to.
+  ).filter((c) => !isOneOffCalendarId(c.calendar_id));
 }
 
 /**
@@ -2927,6 +3258,17 @@ export function deleteEvent(eventId: string): void {
       ],
     );
   });
+  // A one-off event's calendar holds nothing else and is drawn nowhere, so
+  // it goes with the event. Left behind it would be a calendar nobody could
+  // find to delete. Only whoever made it can, which is also the only person
+  // who can delete the event.
+  if (
+    isOneOffCalendarId(event.calendar_id) &&
+    myMembership(event.calendar_id)?.role === "owner"
+  ) {
+    deleteCalendar(event.calendar_id);
+    return;
+  }
   notifyChanged();
 }
 
@@ -3417,7 +3759,7 @@ export function calendarNames(): Record<string, string> {
     "SELECT calendar_id, name FROM calendars",
   );
   const out: Record<string, string> = {};
-  for (const r of rows) out[r.calendar_id] = r.name;
+  for (const r of rows) out[r.calendar_id] = isOneOffCalendarId(r.calendar_id) ? "One-off events" : r.name;
   return out;
 }
 

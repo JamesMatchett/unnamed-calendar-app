@@ -133,6 +133,29 @@ export const ownPlansCalendarId = (userId: string): CalendarId =>
 export const isOwnPlansCalendarId = (calendarId: string): boolean =>
   calendarId.startsWith(OWN_PLANS_PREFIX);
 
+/**
+ * The id of the calendar behind a one-off event: an event that is in none of
+ * a person's calendars, made to ask chosen people to (decision 50).
+ *
+ * Such an event still has to live somewhere, because everything that makes an
+ * event shared (who may see it, answers, the change feed) belongs to a
+ * calendar. So it gets a calendar of its own, which no screen draws as one.
+ *
+ * Told by its id, for the reason a person's own plans is (above): the rules
+ * that differ are the server's to enforce, and an id cannot be edited, cannot
+ * be missing from an item an older build wrote, and is in every request that
+ * names a calendar. No link can be made for one; people are asked by name.
+ * The prefix holds an O, so no minted id starts with it, and it is not the
+ * own-plans prefix, so the two kinds cannot be mistaken for each other.
+ */
+const ONE_OFF_PREFIX = "ONE";
+
+export const newOneOffCalendarId = (): CalendarId =>
+  `${ONE_OFF_PREFIX}${ulid()}` as CalendarId;
+
+export const isOneOffCalendarId = (calendarId: string): boolean =>
+  calendarId.startsWith(ONE_OFF_PREFIX);
+
 // --- invite links ------------------------------------------------------------
 
 const INVITE_TOKEN = /^[0-9a-f]{32}$/;

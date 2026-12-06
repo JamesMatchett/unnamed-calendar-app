@@ -2,7 +2,7 @@ import type { CalendarItem, MembershipItem } from "@calder/core";
 
 import { applyCalendar, applyMembership } from "@/db/apply";
 import { getDb, notifyChanged } from "@/db/client";
-import { saveInviteLink } from "@/db/repo";
+import { forgetWaitingInvite, saveInviteLink } from "@/db/repo";
 import { syncNow } from "@/db/sync";
 import { type ApiResult, call } from "@/lib/api";
 import { getIdToken } from "@/lib/auth";
@@ -188,4 +188,53 @@ export async function joinByInvite(inviteToken: string): Promise<JoinOutcome> {
   notifyChanged();
   void syncNow();
   return { kind: outcome, calendarId: calendar.calendarId };
+}
+
+// --- asked by name, to a one-off event (decision 50) ---------------------------
+
+export type AnswerOutcome =
+  | { kind: "accepted" | "declined" }
+  /** Withdrawn, or the event was called off. The server does not say which. */
+  | { kind: "gone" }
+  | { kind: "signed-out" }
+  | { kind: "unreachable" };
+
+/**
+ * Say yes or no to an invite to a one-off event.
+ *
+ * A request made while the screen waits, like using a link, and for the same
+ * reason: whether the invite still stands is the server's to say, and saying
+ * yes to one that was withdrawn must not put an event in the agenda.
+ *
+ * Yes writes the calendar behind the event from the answer and starts a sync
+ * to bring the event itself. Either way the invite stops being drawn. So does
+ * one the server says is gone, since there is nothing left to answer.
+ */
+export async function answerWaitingInvite(calendarId: string, accept: boolean): Promise<AnswerOutcome> {
+  const token = await getIdToken();
+  if (token === null) return { kind: "signed-out" };
+
+  const result = await call<JoinAnswer>({
+    method: accept ? "PUT" : "DELETE",
+    path: `/v1/me/invites/${calendarId}`,
+    token,
+  });
+  if (!result.ok) {
+    const why = unanswered(result);
+    if (why !== "refused") return { kind: why };
+    forgetWaitingInvite(calendarId);
+    return { kind: "gone" };
+  }
+
+  const { calendar, membership } = result.value;
+  if (accept && calendar !== undefined && membership !== undefined) {
+    const db = getDb();
+    db.withTransactionSync(() => {
+      applyCalendar(db, calendar);
+      applyMembership(db, membership);
+    });
+  }
+  forgetWaitingInvite(calendarId);
+  if (accept) void syncNow();
+  return { kind: accept ? "accepted" : "declined" };
 }

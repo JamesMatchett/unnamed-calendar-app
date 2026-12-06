@@ -33,12 +33,16 @@ import {
 } from "./calendars.js";
 import { createEvent, deleteEvent, editEvent, type EventEdit, type NewEvent } from "./events.js";
 import {
+  acceptInvite,
   approveJoin,
+  declineInvite,
   declineJoin,
+  inviteByHandle,
   inviteLink,
   joinByInvite,
   previewInvite,
   replaceInviteLink,
+  waitingInvites,
 } from "./invites.js";
 import { removeMember } from "./members.js";
 import {
@@ -69,13 +73,17 @@ export { accessTo } from "./access.js";
 export { createCalendar, deleteCalendar, editCalendar, listCalendars } from "./calendars.js";
 export { createEvent, deleteEvent, editEvent } from "./events.js";
 export {
+  acceptInvite,
   approveJoin,
+  declineInvite,
   declineJoin,
+  inviteByHandle,
   inviteIdOf,
   inviteLink,
   joinByInvite,
   previewInvite,
   replaceInviteLink,
+  waitingInvites,
 } from "./invites.js";
 export { removeMember } from "./members.js";
 export {
@@ -542,6 +550,67 @@ export async function route(
       );
       if (!result.ok) return json(404, { error: "not_found" });
       if (result.outcome === "requested") return json(200, { outcome: result.outcome });
+      return json(200, {
+        outcome: result.outcome,
+        calendar: result.calendar,
+        membership: result.membership,
+      });
+    }
+
+    // --- asked by name, to a one-off event (decision 50) ---------------------
+    //
+    // No token in any of these: the invite is a record in the invited
+    // person's own partition, found by who is asking.
+
+    // Whoever made a one-off event asks somebody to it, by their handle. PUT,
+    // because asking twice leaves the first invite standing.
+    case "PUT /v1/calendars/{calendarId}/invited/{handle}": {
+      const who = caller(event);
+      if (!who.ok) return who.result;
+      const calendarId = event.pathParameters?.["calendarId"];
+      const handle = event.pathParameters?.["handle"];
+      if (calendarId === undefined || calendarId === "" || handle === undefined || handle === "") {
+        return refused(400, "the path needs a calendar id and a handle");
+      }
+      const result = await inviteByHandle(
+        env("CALDER_TABLE"),
+        calendarId as CalendarId,
+        who.userId,
+        handle,
+        iso,
+      );
+      if (result.ok) return json(200, { invited: result.invited });
+      return refused(result.status, result.detail);
+    }
+
+    // The caller's own invites that are still waiting for an answer.
+    case "GET /v1/me/invites": {
+      const who = caller(event);
+      if (!who.ok) return who.result;
+      return json(200, { invites: await waitingInvites(env("CALDER_TABLE"), who.userId) });
+    }
+
+    // Say yes to one, or no.
+    case "PUT /v1/me/invites/{calendarId}":
+    case "DELETE /v1/me/invites/{calendarId}": {
+      const who = caller(event);
+      if (!who.ok) return who.result;
+      const calendarId = event.pathParameters?.["calendarId"];
+      if (calendarId === undefined || calendarId === "") {
+        return refused(400, "no calendar id in the path");
+      }
+      if (event.routeKey.startsWith("DELETE")) {
+        await declineInvite(env("CALDER_TABLE"), calendarId as CalendarId, who.userId);
+        return json(200, { declined: true });
+      }
+      const result = await acceptInvite(
+        env("CALDER_TABLE"),
+        calendarId as CalendarId,
+        who.userId,
+        who.displayName,
+        iso,
+      );
+      if (!result.ok) return json(404, { error: "not_found" });
       return json(200, {
         outcome: result.outcome,
         calendar: result.calendar,

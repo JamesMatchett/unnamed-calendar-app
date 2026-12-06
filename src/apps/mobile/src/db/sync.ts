@@ -19,7 +19,11 @@ import { loadSession } from "@/lib/session";
 import { applyCalendar, applyChanges, applyItem, applyMembership } from "./apply";
 import { getDb, notifyChanged } from "./client";
 import {
+  type WaitingInvite,
+  adoptInvited,
+  forgetAsked,
   knownIdentity,
+  replaceWaitingInvites,
   setEventPhotoRef,
   setIdentity,
   updateCalendar,
@@ -145,6 +149,7 @@ async function run(): Promise<SyncResult> {
   let pushed = await push(db, token);
   if (pushed.refused !== null) await handleRefused(db, token, pushed.refused);
   const pulled = pushed.stopped === "unauthenticated" ? { applied: 0, failed: null } : await pull(db, token);
+  if (pushed.stopped !== "unauthenticated") await pullInvites(token);
 
   // Pictures picked on this phone go up last, covers and then event photos,
   // and then the queue is drained once more to send the edits that set them.
@@ -388,7 +393,17 @@ interface Acknowledged {
   membership?: MembershipItem;
   event?: EventItem;
   rsvp?: RsvpItem;
+  /** Who a handle turned out to be, when somebody was asked to a one-off event. */
+  invited?: { userId: string; handle: string; displayName: string };
 }
+
+/** The calendar and handle of a queued invite to a one-off event, from its path. */
+const askedPath = (path: string): { calendarId: string; handle: string } | null => {
+  const found = /^\/v1\/calendars\/([^/]+)\/invited\/([^/]+)$/.exec(path);
+  return found?.[1] !== undefined && found[2] !== undefined
+    ? { calendarId: found[1], handle: found[2] }
+    : null;
+};
 
 /**
  * Drain the queue, in order, stopping at the first thing that might work later.
@@ -448,6 +463,8 @@ async function push(
         remove(db, row);
         acknowledge(db, result.value);
       });
+      // After the transaction: moving a person to their real id runs its own.
+      if (result.value.invited !== undefined) adoptInvited(result.value.invited);
       count += 1;
       continue;
     }
@@ -472,6 +489,20 @@ async function push(
         // not outrank the server's or the pull would refuse to overwrite it.
         settle(db, row);
       });
+      // Somebody asked to a one-off event whom the server would not ask. A
+      // 404 is nobody holding that handle, which nothing on screen would say:
+      // they would sit under "Invited" for ever, never answering. So they
+      // come off the list and whoever asked is told.
+      const asked = askedPath(row.path);
+      if (asked !== null) {
+        const name = forgetAsked(asked.calendarId, asked.handle);
+        if (name !== null && error.status === 404) {
+          Alert.alert(
+            `${name} wasn't invited`,
+            `Nobody on Cal&der has the handle &${asked.handle} yet. Ask them for their code again once they've set one.`,
+          );
+        }
+      }
       // An event edit that carried a photo's reference and was refused. If
       // the reference was what the server would not take (its upload never
       // arrived, or was not a picture), the row still holds it, nothing in
@@ -652,6 +683,23 @@ async function pull(
   }
 
   return { applied, failed };
+}
+
+/**
+ * Invites to one-off events that are waiting for this person's answer.
+ *
+ * Asked for on every sync because nothing else would bring them: an invite is
+ * to an event this person is not in yet, so it is in no feed they are sent
+ * (decision 50). No answer leaves what the phone already holds alone, which
+ * covers being offline and a server that does not have the route yet.
+ */
+async function pullInvites(token: string): Promise<void> {
+  const waiting = await call<{ invites: WaitingInvite[] }>({
+    method: "GET",
+    path: "/v1/me/invites",
+    token,
+  });
+  if (waiting.ok && Array.isArray(waiting.value.invites)) replaceWaitingInvites(waiting.value.invites);
 }
 
 // --- labels ----------------------------------------------------------------

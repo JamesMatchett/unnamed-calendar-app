@@ -21,7 +21,7 @@ import { INDEX, TABLE, freshTable } from "./table.mjs";
 import * as W from "./world.mjs";
 
 /**
- * The seventeen access patterns of Architecture.md §4.4, executed.
+ * The eighteen access patterns of Architecture.md §4.4, executed.
  *
  * §4.2 calls the base table's key schema a one-way door: PK and SK cannot be
  * changed on a live table, so getting it wrong means a new table and a full
@@ -335,6 +335,26 @@ test("17. every recurring series in a calendar", async () => {
   });
   assert.equal(result.Items.length, 1);
   assert.equal(result.Items[0].title, "Check in");
+});
+
+// --- 18 ----------------------------------------------------------------------
+
+test("18. one-off events I have been asked to, under my own user", async () => {
+  const result = await query({
+    KeyConditionExpression: "PK = :u AND begins_with(SK, :p)",
+    ExpressionAttributeValues: { ":u": userPk(W.JAMES), ":p": SK_PREFIX.pendingInviteForUser },
+  });
+  assert.deepEqual(keys(result), [SK.pendingInviteForUser(W.HOME)]);
+
+  // The invite is in the invitee's partition and nowhere in the calendar's,
+  // which is what keeps who has been asked out of the feed every member is
+  // sent (decision 50). Whether each one still stands is the handler's to
+  // check, and `oneoff.test.mjs` is where that is proved.
+  const inCalendar = await query({
+    KeyConditionExpression: "PK = :c AND begins_with(SK, :p)",
+    ExpressionAttributeValues: { ":c": calendarPk(W.HOME), ":p": SK_PREFIX.pendingInviteForUser },
+  });
+  assert.equal(inCalendar.Items.length, 0);
 });
 
 // --- the index only returns what it projects ---------------------------------

@@ -5,6 +5,7 @@ import {
   deleteStep,
   describeHolding,
   effectiveTicket,
+  isOneOffCalendarId,
   ticketHolding,
   ticketsGiven,
 } from "@calder/core";
@@ -19,11 +20,14 @@ import { TicketControl } from "@/components/TicketControl";
 import { TicketsDialog } from "@/components/TicketsDialog";
 import { Card, EmptyState, Muted } from "@/components/ui";
 import {
+  ONE_OFF_LABEL,
   answersForEvent,
   clearRsvp,
   deleteEvent,
   getCalendar,
   getEvent,
+  isExamplePerson,
+  listAsked,
   listInvitesSentForEvent,
   listMembers,
   listRsvps,
@@ -74,6 +78,13 @@ export default function EventScreen() {
   // fewer hooks than expected", from a screen that is about to disappear.
   const sent = useQuery(`sent-invites:${eventId}`, () =>
     listInvitesSentForEvent(eventId),
+  );
+  // A one-off event (decision 50) has a calendar of its own that is never
+  // shown as one: no name in the header, no way in to it, and the people asked
+  // to it by name drawn here until they answer.
+  const oneOff = isOneOffCalendarId(calendarId);
+  const asked = useQuery(`asked:${calendarId}`, () =>
+    oneOff ? listAsked(calendarId) : [],
   );
   const [severalOpen, setSeveralOpen] = useState(false);
 
@@ -147,7 +158,7 @@ export default function EventScreen() {
           have read a word of it. */}
       <Stack.Screen
         options={{
-          title: calendar?.name ?? "",
+          title: oneOff ? ONE_OFF_LABEL : (calendar?.name ?? ""),
           headerRight: () =>
             canEditEvent({
               createdBy: event.created_by,
@@ -254,7 +265,7 @@ export default function EventScreen() {
             making it a way in beats making people go back and hunt for it.
             Arriving FROM that calendar, the link is a journey already made, so
             the caller says so and it is dropped. */}
-        {calendar && from !== "calendar" ? (
+        {calendar && !oneOff && from !== "calendar" ? (
           <Link
             href={{
               pathname: "/calendar/[calendarId]",
@@ -486,10 +497,28 @@ export default function EventScreen() {
         {/* Who I asked to this, and what they said. Takes the place of the
             RSVP block on an event in my own calendar: there is nobody to answer
             there but me, and the question is whether THEY are coming. */}
-        {sent.length > 0 ? (
+        {sent.length + asked.length > 0 ? (
           <View style={{ gap: space.sm }}>
             <Text style={{ ...type.label, color: t.color.textMuted }}>Invited</Text>
             <Card style={{ gap: space.md }}>
+              {asked.map((person) => (
+                <View
+                  key={person.user_id}
+                  style={{ flexDirection: "row", alignItems: "center", gap: space.md }}
+                >
+                  <Ionicons name="time-outline" size={18} color={t.color.textMuted} />
+                  <Text style={{ ...type.body, flex: 1, color: t.color.text }}>
+                    {person.display_name}
+                  </Text>
+                  <Muted>
+                    {isExamplePerson(person.user_id)
+                      ? "Example, not sent"
+                      : person.sent
+                        ? "Not answered yet"
+                        : "Waiting to send"}
+                  </Muted>
+                </View>
+              ))}
               {sent.map((inv) => (
                 <View
                   key={inv.invite_id}
@@ -553,9 +582,13 @@ export default function EventScreen() {
               onPress={() =>
                 Alert.alert(
                   `Remove ${event.title}?`,
-                  solo
-                    ? "It goes for good. Nobody else can see it, so there is nobody to tell."
-                    : "It disappears from the calendar for everyone, along with everyone's answers. This can't be undone.",
+                  // A one-off event has no calendar to disappear from, and
+                  // one nobody has joined yet may still have invites out.
+                  oneOff
+                    ? "It goes for everyone you invited, along with their answers and any invite still waiting. This can't be undone."
+                    : solo
+                      ? "It goes for good. Nobody else can see it, so there is nobody to tell."
+                      : "It disappears from the calendar for everyone, along with everyone's answers. This can't be undone.",
                   [
                     { text: "Keep it", style: "cancel" },
                     {
