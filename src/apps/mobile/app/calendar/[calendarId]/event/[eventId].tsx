@@ -14,6 +14,7 @@ import { Link, Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useState } from "react";
 import { Alert, Linking, Pressable, ScrollView, Text, View } from "react-native";
 
+import { AskGuestsDialog } from "@/components/AskGuestsDialog";
 import { Cover } from "@/components/Cover";
 import { RsvpControl } from "@/components/RsvpControl";
 import { SlotPoll } from "@/components/SlotPoll";
@@ -38,6 +39,7 @@ import {
   reopenPoll,
   resolveForUser,
   setEventCancelled,
+  setMemberStatus,
   setMyTicketStatus,
   setMyTickets,
   setRsvp,
@@ -94,6 +96,7 @@ export default function EventScreen() {
     oneOff ? listAsked(calendarId) : [],
   );
   const [severalOpen, setSeveralOpen] = useState(false);
+  const [asking, setAsking] = useState(false);
 
   if (!event) {
     return <EmptyState title="Event not found" body="It may have been deleted." />;
@@ -132,6 +135,11 @@ export default function EventScreen() {
       status: "active",
     }),
   });
+  // Anybody in a one-off event may ask more people to it, and a guest may
+  // leave it (decision 53). Whoever made it cannot leave: it has one owner,
+  // and removing the event is how they end it.
+  const mayAsk = oneOff && me?.status === "active" && event.status === "active";
+  const mayLeave = oneOff && me?.status === "active" && me.role !== "owner";
   /** Whether the time is theirs to settle, unsettle or set. */
   const mayEdit = canEditEvent({
     createdBy: event.created_by,
@@ -543,10 +551,20 @@ export default function EventScreen() {
         {/* Who I asked to this, and what they said. Takes the place of the
             RSVP block on an event in my own calendar: there is nobody to answer
             there but me, and the question is whether THEY are coming. */}
-        {sent.length + asked.length > 0 ? (
+        {sent.length + asked.length > 0 || mayAsk ? (
           <View style={{ gap: space.sm }}>
             <Text style={{ ...type.label, color: t.color.textMuted }}>Invited</Text>
             <Card style={{ gap: space.md }}>
+              {mayAsk ? (
+                <Pressable
+                  onPress={() => setAsking(true)}
+                  accessibilityRole="button"
+                  style={{ flexDirection: "row", alignItems: "center", gap: space.md }}
+                >
+                  <Ionicons name="person-add-outline" size={18} color={t.color.accent} />
+                  <Text style={{ ...type.label, color: t.color.accent }}>Invite someone</Text>
+                </Pressable>
+              ) : null}
               {asked.map((person) => (
                 <View
                   key={person.user_id}
@@ -631,7 +649,7 @@ export default function EventScreen() {
                   // A one-off event has no calendar to disappear from, and
                   // one nobody has joined yet may still have invites out.
                   oneOff
-                    ? "It goes for everyone you invited, along with their answers and any invite still waiting. This can't be undone."
+                    ? "It goes for everyone who was invited, along with their answers and any invite still waiting. This can't be undone."
                     : solo
                       ? "It goes for good. Nobody else can see it, so there is nobody to tell."
                       : "It disappears from the calendar for everyone, along with everyone's answers. This can't be undone.",
@@ -656,7 +674,38 @@ export default function EventScreen() {
             </Pressable>
           </View>
         ) : null}
+
+        {mayLeave ? (
+          <Pressable
+            onPress={() =>
+              Alert.alert(
+                `Leave ${event.title}?`,
+                "It comes out of your plans and your answer goes with it. Anyone you invited who hasn't answered yet won't be able to use that invite.",
+                [
+                  { text: "Stay", style: "cancel" },
+                  {
+                    text: "Leave",
+                    style: "destructive",
+                    onPress: () => {
+                      setMemberStatus(calendarId, CURRENT_USER_ID, "left");
+                      router.back();
+                    },
+                  },
+                ],
+              )
+            }
+            accessibilityRole="button"
+          >
+            <Text style={{ ...type.label, color: t.color.danger, textAlign: "center", paddingVertical: space.md }}>
+              Leave this event
+            </Text>
+          </Pressable>
+        ) : null}
       </ScrollView>
+
+      {oneOff ? (
+        <AskGuestsDialog calendarId={calendarId} visible={asking} onClose={() => setAsking(false)} />
+      ) : null}
     </>
   );
 }

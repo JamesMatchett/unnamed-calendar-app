@@ -770,13 +770,27 @@ async function holderOf(
 /**
  * Ask somebody to a one-off event, by their handle.
  *
- * Only whoever made the event may. The person is not added: they are kept an
- * invite, and they come in when they say yes, because a membership puts
- * something in a person's agenda and that is theirs to want (approveJoin
- * says the same of a calendar).
+ * Anybody who is in the event may (decision 53): whoever made it, and any
+ * guest who has said yes. Nobody outside it can, and what a guest can do
+ * stops at asking: the person asked comes in as a member like them, by the
+ * same `admit`, and no asking makes anybody an owner.
+ *
+ * The person is not added: they are kept an invite, and they come in when
+ * they say yes, because a membership puts something in a person's agenda and
+ * that is theirs to want (approveJoin says the same of a calendar).
+ *
+ * ONE THING STAYS WITH WHOEVER MADE THE EVENT: asking back somebody who was
+ * removed from it. Saying yes to an invite skips approval, because being
+ * named is the decision at the door. Removing somebody was the maker's
+ * decision too, and a guest naming them again would undo it without the
+ * maker. So a guest is refused, and `standing` refuses the same invite again
+ * if one ever turned up.
  *
  * Asking twice is harmless. The first invite stands with the time it was
  * first made, and somebody already in is reported as in with nothing written.
+ * The exception is an invite that has stopped counting because whoever made
+ * it has since left or been removed: that one is replaced, or the person
+ * could never be asked again while it sat there.
  *
  * WHO CAN BE ASKED IS ANYBODY WITH A HANDLE. Friends are kept on the phone
  * and nowhere else, so the server cannot yet tell a friend from a stranger,
@@ -802,10 +816,6 @@ export async function inviteByHandle(
       detail: "people are asked by name to a one-off event only; a calendar is joined by its link",
     };
   }
-  if (!isOwner(access.membership)) {
-    return { ok: false, status: 403, detail: "only whoever made this event may ask people to it" };
-  }
-
   const handle = typeof rawHandle === "string" ? normaliseHandle(rawHandle) : "";
   const holder = handle.length < HANDLE_MIN ? null : await holderOf(table, handle, db);
   if (holder === null) return { ok: false, status: 404, detail: "nobody has that handle" };
@@ -821,10 +831,30 @@ export async function inviteByHandle(
     db,
   );
   if (isActiveMember(theirs)) return { ok: true, invited: { ...invited, state: "member" } };
+  if (theirs?.wasRemoved === true && !isOwner(access.membership)) {
+    return {
+      ok: false,
+      status: 403,
+      detail: "only whoever made this event may ask back somebody who was removed from it",
+    };
+  }
+
+  // An invite already waiting for them stands, unless it is one `standing`
+  // would refuse for who made it: somebody no longer in the event, or a guest
+  // asking back a person who was removed. That one counts for nothing, and
+  // leaving it in the way would mean nobody could ask this person again.
+  const key = { PK: userPk(holder.userId), SK: SK.pendingInviteForUser(calendarId) };
+  const waiting = await read<PendingInviteItem>(table, key.PK, key.SK, db);
+  const by =
+    waiting === undefined
+      ? undefined
+      : await read<MembershipItem>(table, calendarPk(calendarId), SK.member(waiting.invitedBy), db);
+  const lapsed =
+    waiting !== undefined &&
+    (!isActiveMember(by) || (theirs?.wasRemoved === true && !isOwner(by)));
 
   const invite: PendingInviteItem = {
-    PK: userPk(holder.userId),
-    SK: SK.pendingInviteForUser(calendarId),
+    ...key,
     entityType: "pendingInvite",
     calendarId,
     userId: holder.userId,
@@ -836,7 +866,15 @@ export async function inviteByHandle(
       new PutCommand({
         TableName: table,
         Item: invite,
-        ConditionExpression: "attribute_not_exists(SK)",
+        // Replacing is conditional on the invite still being the lapsed one
+        // that was read, so two people asking at once cannot overwrite an
+        // invite that stands.
+        ...(lapsed
+          ? {
+              ConditionExpression: "attribute_not_exists(SK) OR invitedBy = :was",
+              ExpressionAttributeValues: { ":was": waiting.invitedBy },
+            }
+          : { ConditionExpression: "attribute_not_exists(SK)" }),
       }),
     );
   } catch (cause) {
@@ -850,21 +888,31 @@ export async function inviteByHandle(
  * the event it holds. Null for one that cannot.
  *
  * An invite is only as good as the event behind it. The calendar has to be a
- * one-off event's and still there, whoever asked has to own it still, and it
- * has to hold an event that has not been called off. So cancelling or
+ * one-off event's and still there, whoever asked has to be in it still, and
+ * it has to hold an event that has not been called off. So cancelling or
  * deleting the event withdraws every invite to it at once, with nothing to
- * tidy: the records stay where they are and stop meaning anything.
+ * tidy: the records stay where they are and stop meaning anything. A guest
+ * who leaves, or is removed, takes the invites they made with them the same
+ * way, which is also how whoever made the event withdraws a guest's invites.
+ *
+ * And somebody who was removed from the event is let back by its maker's
+ * invite and nobody else's (inviteByHandle says why). It is checked here as
+ * well as where the invite is made, so that it holds whatever order the
+ * asking and the removing happened in.
  */
 async function standing(
   table: string,
   invite: PendingInviteItem,
+  /** Whose invite it is: whoever's partition it was read from. */
+  invitee: UserId,
   db: DynamoDBDocumentClient,
 ): Promise<{ readonly calendar: CalendarItem; readonly asker: MembershipItem; readonly event: EventItem } | null> {
   if (!isOneOffCalendarId(invite.calendarId)) return null;
   const pk = calendarPk(invite.calendarId);
-  const [calendar, asker, events] = await Promise.all([
+  const [calendar, asker, asked, events] = await Promise.all([
     read<CalendarItem>(table, pk, SK.meta(), db),
     read<MembershipItem>(table, pk, SK.member(invite.invitedBy), db),
+    read<MembershipItem>(table, pk, SK.member(invitee), db),
     db.send(
       new QueryCommand({
         TableName: table,
@@ -878,7 +926,8 @@ async function standing(
     ),
   ]);
   if (calendar === undefined || calendar.status !== "active") return null;
-  if (asker === undefined || !isOwner(asker)) return null;
+  if (asker === undefined || !isActiveMember(asker)) return null;
+  if (asked?.wasRemoved === true && !isOwner(asker)) return null;
   const event = ((events.Items ?? []) as EventItem[]).find((e) => e.status === "active");
   if (event === undefined) return null;
   return { calendar, asker, event };
@@ -928,7 +977,7 @@ export async function waitingInvites(
 
   const out: WaitingInvite[] = [];
   for (const invite of mine) {
-    const found = await standing(table, invite, db);
+    const found = await standing(table, invite, actor, db);
     if (found === null) continue;
     const { asker, event } = found;
     out.push({
@@ -957,15 +1006,16 @@ export type AcceptResult =
  * Say yes to an invite by name.
  *
  * The caller names the calendar and nothing else. What lets them in is the
- * invite in their own partition, which only that event's maker could have
- * put there, so a calendar id seen or guessed opens nothing: with no invite,
- * the answer is the same 404 as for an id that never existed.
+ * invite in their own partition, which only somebody in that event could
+ * have put there, so a calendar id seen or guessed opens nothing: with no
+ * invite, the answer is the same 404 as for an id that never existed.
  *
  * `joinNeedsApproval` is not asked. Approval is an owner deciding about a
- * person a link brought; here the owner named the person, which is that
- * decision already made. That includes somebody removed before: removing a
- * person deletes any invite still waiting for them (removeMember), so the
- * only invite such a person can hold is one made after they were removed.
+ * person a link brought; here somebody in the event named the person, which
+ * the event's maker allowed by making a one-off event (decision 53). Somebody
+ * removed before is the exception, and only the maker's own invite lets them
+ * back: removing a person deletes any invite still waiting for them
+ * (removeMember), and `standing` refuses one a guest made afterwards.
  *
  * The membership first and the invite's removal second, as for a request:
  * stopping between the two leaves an invite beside a member, and saying yes
@@ -997,7 +1047,7 @@ export async function acceptInvite(
     return { ok: true, outcome: "already", calendar, membership: prior };
   }
   if (invite === undefined) return GONE;
-  const found = await standing(table, invite, db);
+  const found = await standing(table, invite, actor, db);
   if (found === null) return GONE;
 
   const chosen = typeof profile?.displayName === "string" ? profile.displayName.trim() : "";

@@ -528,6 +528,14 @@ async function push(
             `Nobody on Cal&der has the handle &${asked.handle} yet. Ask them for their code again once they've set one.`,
           );
         }
+        // A 403 is a guest asking back somebody the event's maker removed
+        // (decision 53). Said plainly, or the name just vanishes.
+        if (name !== null && error.status === 403) {
+          Alert.alert(
+            `${name} wasn't invited`,
+            "They were removed from this event, so only whoever made it can invite them back.",
+          );
+        }
       }
       // An event edit that carried a photo's reference and was refused. If
       // the reference was what the server would not take (its upload never

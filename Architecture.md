@@ -1432,22 +1432,24 @@ the key §4.2 already set aside, written under a condition so the first asking s
 
 | Route | Who | What |
 |---|---|---|
-| `PUT /v1/calendars/{id}/invited/{handle}` | the one-off calendar's owner | Asks whoever holds the handle. Answers with their user id and name, and whether they are now invited or already in. 404 for a handle nobody holds, 409 for your own, and 409 for any calendar that is not a one-off |
+| `PUT /v1/calendars/{id}/invited/{handle}` | anybody in the one-off event: its maker, or a guest who has said yes (decision 53) | Asks whoever holds the handle. Answers with their user id and name, and whether they are now invited or already in. 404 for a handle nobody holds, 409 for your own, 409 for any calendar that is not a one-off, and 403 for a guest asking back somebody the maker removed |
 | `GET /v1/me/invites` | anybody signed in | The one-off events the caller has been asked to and may still accept: title, time, place and who asked. Soonest first |
 | `PUT /v1/me/invites/{id}` | the person asked | Accepts. Ends in `admit`, so the same refusals and the same member-never-owner rule as a link |
 | `DELETE /v1/me/invites/{id}` | the person asked | Declines, by deleting their own invite. Always answers the same, invite or no invite |
 
 *An invite stands only while there is something to be asked to.* It counts when the
-calendar is a one-off and active, the person who asked is still its owner, and it holds an
-event that has not been cancelled. Listing and accepting both check this at the moment of
+calendar is a one-off and active, the person who asked is still in it, and it holds an
+event that has not been cancelled. (Until decision 53 the asker had to be its owner.) Listing and accepting both check this at the moment of
 asking, so cancelling or deleting the event withdraws every invite to it with no further
 write, and an invite item written by any other means (to an ordinary calendar, to a
-person's own plans, or in the name of somebody who does not own the calendar) lets nobody
+person's own plans, or in the name of somebody who is not in the event) lets nobody
 in. A refusal to accept is the same bare 404 whatever the reason.
 
-*Approval is not asked for twice.* `joinNeedsApproval` is not consulted on accept: the
-owner naming the person was the approval. Removing a member deletes any invite still
-waiting under their id, for the reason a join request is deleted (above).
+*Approval is not asked for twice.* `joinNeedsApproval` is not consulted on accept: being
+named by somebody in the event is the approval, which the maker allowed by making a
+one-off event. Removing a member deletes any invite still waiting under their id, for the
+reason a join request is deleted (above), and only the maker can ask that person back
+(below).
 
 *Not in the change feed.* The invite is in the invitee's partition, and the feed is the
 calendar's, so nothing about who has been asked reaches the calendar's members, and the
@@ -1484,22 +1486,54 @@ does not open, because there is no event to show. It is a row made on the phone
 the event has not arrived by the time the answer is to be written, the person is in with
 no answer recorded and is asked again by the event itself.
 
-Still to come, in this order: any guest able to invite and to leave; and moving the event into a shared calendar, where guests who are not
+**Any guest can invite, and a guest can leave (decision 53, slice 3 of 4).** The owner
+asked that "while it exists as a one off event, anyone can invite any user to that event".
+So the asking route takes any active member of the one-off calendar and not only its
+owner. Nothing else about getting in changed: the person asked still has to say yes, and
+comes in through `admit` as a member, never an owner. Three rules keep the wider door from
+being a way round the maker:
+
+- *An invite lasts as long as its asker does.* It counts only while whoever made it is
+  still an active member. A guest who leaves, or is removed, takes the invites they made
+  with them, with no write. That is also how the maker withdraws a guest's invites.
+- *Only the maker asks back somebody who was removed.* Accepting skips approval, so a
+  guest naming a removed person again would undo the removal without the maker. The ask
+  is a 403 for a guest when the person's membership carries `wasRemoved`, and `standing`
+  refuses such an invite too, so it holds whatever order things happened in. Somebody who
+  left of their own accord can be asked back by anybody in the event.
+- *A dead invite does not block a new one.* The invite is written under a condition so
+  the first asking stands. One that no longer counts for who made it (they left, or a
+  guest's to a removed person) is replaced, under a condition that it is still that
+  invite. Otherwise the person could never be asked again.
+
+On the phone the event's screen has "Invite someone" under Invited for everybody in the
+event, which opens the same list of people the event was made from, and "Leave this
+event" for a guest. Leaving is the calendar's leave route, queued like every other write.
+Whoever made the event cannot leave it: it has one owner, and removing the event is how
+they end it. A guest sees only the people they asked themself under Invited, because an
+invite is not in the calendar's feed.
+
+Still to come: moving the event into a shared calendar, where guests who are not
 in that calendar keep it in their own plans and the server copies changes of title, time
 and place across. Telling the shared calendar's members about a move was left out of the
 first version on my advice, not yet confirmed by the owner.
 
 *Left out of this slice, on purpose:*
 
-- **Anybody with a handle can be asked, by anybody.** Friendship is not on the server, so
-  it cannot be required. What a stranger gains is an invite in somebody's People list
-  carrying a title, a time, a place and the asker's name: no membership, nothing read.
-  This is the first thing to narrow once §7.3 is on the server.
+- **Anybody with a handle can be asked, by anybody in the event.** Friendship is not on
+  the server, so it cannot be required; the phone only offers the people you have added,
+  and the server takes any handle. What a stranger gains is an invite in somebody's
+  People list carrying a title, a time, a place and the asker's name: no membership,
+  nothing read. This is the first thing to narrow once §7.3 is on the server. The rule I
+  proposed to the owner on 6 December, not yet confirmed: friends can invite friends, and
+  anybody else can invite you only if you have switched that on in your account (off by
+  default).
 - **The asker never hears a no.** Declining deletes the invite and writes nothing the
   asker's phone is sent. They see "Not answered yet" until the event passes.
-- **One person's invite cannot be withdrawn**, short of removing the event.
-- **A guest cannot leave a one-off event on the phone.** There is no calendar screen to
-  leave from. The leave route would do it; nothing calls it for these.
+- **One person's invite cannot be withdrawn** on its own. Removing the event withdraws
+  them all, and a guest's invites go when that guest leaves or is removed.
+- **The maker cannot remove a guest on the phone.** The remove route would do it, and a
+  one-off event has no members screen to do it from.
 - **Nobody is notified.** An invite shows after the invitee's next sync (§7.5, §7.6).
 - **A build from before this change draws a one-off calendar in the Calendars list**, as
   an ordinary calendar named after the event, because the kind is told by the id and an
@@ -2041,9 +2075,10 @@ assumption, and an amendment from a mistake.
 | 47 | An event's photo is an uploaded picture like a cover: set as `imageKey` by whoever may edit the event, read by every member of its calendar. The profile picture is not, because it belongs to an account and not a calendar, so who may see it is a separate decision | §3.4 |
 | 48 | A person's own plans is its own kind of calendar, told by its id (`OWN{userId}`) and by nothing stored: nobody is invited to it, it never collects arrivals, and it cannot be deleted. The server enforces what it can see (`collectAvailability` and `allowMemberInvites` stay false; a join route must refuse it); once signed in, every install of an account treats the derived calendar as its own plans | §4.3, §7 |
 | 49 | The invite link is an opaque random token made by the server, not a signed one: kept in `INVITE#{sha256(token)}` with the token itself so every inviter is shown the same link, live only while the calendar's `inviteId` names it, and never in the change feed. Joining takes the token alone, in a request body. Every way into a calendar ends in one function that refuses a person's own plans and always makes a member. Amends §7 | §7, §7.1 |
-| 50 | A one-off event is kept in a calendar of its own that is never shown as one, told by its id (`ONE` + ULID) and by nothing stored. It has no link and cannot be given one. People are asked to it by `&handle`, as a `PENDINV#` item under their own user, which counts only while the calendar is active, the asker still owns it and it holds an event that is not cancelled. Accepting ends in the same one function as every other way in. Friendship is not on the server yet, so anybody with a handle can be asked | §4.4, §7.1 |
+| 50 | A one-off event is kept in a calendar of its own that is never shown as one, told by its id (`ONE` + ULID) and by nothing stored. It has no link and cannot be given one. People are asked to it by `&handle`, as a `PENDINV#` item under their own user, which counts only while the calendar is active, the asker still owns it and it holds an event that is not cancelled. Accepting ends in the same one function as every other way in. Friendship is not on the server yet, so anybody with a handle can be asked. Who may ask was widened by 53 | §4.4, §7.1 |
 | 51 | "Are you going?" is asked on every event except in a person's own plans, and on a one-off event nobody has accepted yet. A calendar made to share asks even while its maker is the only member, where it used to hide the question from any calendar of one: new calendars looked broken beside the example ones, which arrive with members. Who else is going still waits for somebody else. **A trial** (owner, 6 December 2026), which may be reversed; the rule is `asksAttendance` in `@calder/core`, so reversing it is one line | §5.5 |
 | 52 | A one-off event is DRAWN in each guest's own plans and still KEPT in its own hidden calendar (decision 50). An invite not yet answered is drawn there as well, and answering it Going or Maybe is what accepts it. The owner asked for it to "live in each person's 'my own plans' calendar"; a copy per person would have to be kept in step, and sharing an own-plans calendar would let guests read each other's diaries (decision 48), so each phone lists the one shared event among its owner's plans and nothing is copied. An invited person is in only once they answer. Later slices, agreed in outline and not built: any guest may invite, and the event may be moved to a shared calendar, where guests who are not members keep it in their own plans. | §7.1 |
+| 53 | Anybody in a one-off event may ask others to it, not only whoever made it, and a guest may leave. The owner asked for it: "anyone can invite any user to that event". The person asked still says yes themself and comes in as a member through `admit`. An invite counts only while its asker is still in the event, so a guest's invites go when they leave or are removed. Asking back somebody who was removed stays with the maker, because accepting skips approval and a guest could otherwise undo a removal. An invite that no longer counts is replaced by a new asking | §7.1 |
 
 ---
 
