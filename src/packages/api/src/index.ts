@@ -562,7 +562,7 @@ export async function route(
     // No token in any of these: the invite is a record in the invited
     // person's own partition, found by who is asking.
 
-    // Whoever made a one-off event asks somebody to it, by their handle. PUT,
+    // Somebody in a one-off event asks somebody else to it, by their handle. PUT,
     // because asking twice leaves the first invite standing.
     case "PUT /v1/calendars/{calendarId}/invited/{handle}": {
       const who = caller(event);
