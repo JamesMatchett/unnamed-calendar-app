@@ -2,6 +2,7 @@ import { Ionicons } from "@expo/vector-icons";
 import type { RsvpStatus } from "@calder/core";
 import { asksAttendance, isOneOffCalendarId } from "@calder/core";
 import { Link } from "expo-router";
+import { useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -22,6 +23,7 @@ import { useQuery } from "@/lib/useQuery";
 import { LOCAL_ONLY } from "@/config";
 import { CURRENT_USER_ID, OWN_PLANS_ID } from "@/db/seed";
 import { formatEventTime } from "@/lib/format";
+import { answerInviteAs, tellAnswer } from "@/lib/invites";
 import { useSyncing } from "@/lib/useSyncing";
 import { radius, space, type, useTheme } from "@/theme";
 
@@ -33,7 +35,89 @@ import { RsvpControl } from "./RsvpControl";
  * because opening an event to answer would waste the one property of the data
  * model that makes answering free (§3.5).
  */
-export function EventRow({
+export function EventRow(props: {
+  event: EventRowData;
+  rsvps: readonly RsvpRow[];
+  subtitle?: string;
+  from?: "calendar";
+}) {
+  // Two different things share a place in a list: an event I am part of, and
+  // one I have been asked to and not answered. They share nothing else, so
+  // each is its own component and its own set of hooks.
+  return props.event.invited_by === undefined ? (
+    <JoinedEventRow {...props} />
+  ) : (
+    <InvitedRow event={props.event} invitedBy={props.event.invited_by} subtitle={props.subtitle} />
+  );
+}
+
+/**
+ * An invite to a one-off event, drawn on its day (decision 52).
+ *
+ * It looks like an event because it is one, and it is not mine yet: the owner
+ * chose that an invited person is in only once they answer. So it does not
+ * open, since the event is not on this phone to show, and its three buttons
+ * do not record an answer to an event. They answer the invite: Going and
+ * Maybe accept it and then say so, Can't declines it.
+ *
+ * The answer is the server's to give (the invite may have been withdrawn), so
+ * the row dims and waits where an event's buttons never do.
+ */
+function InvitedRow({
+  event,
+  invitedBy,
+  subtitle,
+}: {
+  event: EventRowData;
+  invitedBy: string;
+  subtitle?: string | undefined;
+}) {
+  const t = useTheme();
+  const [answering, setAnswering] = useState(false);
+
+  const answer = (next: RsvpStatus | null) => {
+    if (next === null || answering) return;
+    setAnswering(true);
+    void answerInviteAs(event.calendar_id, event.event_id, next)
+      .then(tellAnswer)
+      .finally(() => setAnswering(false));
+  };
+
+  return (
+    <View
+      style={{
+        backgroundColor: t.color.surface,
+        borderColor: t.color.accent,
+        borderWidth: 1,
+        borderRadius: radius.md,
+        padding: space.lg,
+        gap: space.sm,
+        opacity: answering ? 0.6 : 1,
+      }}
+    >
+      <View>
+        <Text style={{ ...type.label, fontSize: 16, color: t.color.text }}>{event.title}</Text>
+        <Text style={{ ...type.caption, color: t.color.textMuted, marginTop: 2 }}>
+          {formatEventTime({
+            startUtc: event.start_utc,
+            endUtc: event.end_utc ?? undefined,
+            tz: event.tz,
+            localWall: event.local_wall,
+            precision: event.precision,
+          })}
+          {event.location_name ? ` · ${event.location_name}` : ""}
+          {subtitle ? ` · ${subtitle}` : ""}
+        </Text>
+      </View>
+      <Text style={{ ...type.caption, color: t.color.accent }}>
+        {invitedBy} invited you
+      </Text>
+      <RsvpControl compact fill value={null} onChange={answer} />
+    </View>
+  );
+}
+
+function JoinedEventRow({
   event,
   rsvps,
   subtitle,

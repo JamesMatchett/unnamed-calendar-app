@@ -1,8 +1,9 @@
-import type { CalendarItem, MembershipItem } from "@calder/core";
+import type { CalendarItem, MembershipItem, RsvpStatus } from "@calder/core";
+import { Alert } from "react-native";
 
 import { applyCalendar, applyMembership } from "@/db/apply";
 import { getDb, notifyChanged } from "@/db/client";
-import { forgetWaitingInvite, saveInviteLink } from "@/db/repo";
+import { forgetWaitingInvite, getEvent, saveInviteLink, setRsvp } from "@/db/repo";
 import { syncNow } from "@/db/sync";
 import { type ApiResult, call } from "@/lib/api";
 import { getIdToken } from "@/lib/auth";
@@ -237,4 +238,43 @@ export async function answerWaitingInvite(calendarId: string, accept: boolean): 
   forgetWaitingInvite(calendarId);
   if (accept) void syncNow();
   return { kind: accept ? "accepted" : "declined" };
+}
+
+/**
+ * Answer an invite the way an event is answered: Going, Maybe or Can't.
+ *
+ * This is what the three buttons under an invite drawn in my own plans do
+ * (decision 52). Going and Maybe both accept, because either means "put me
+ * down for this", and Can't declines. Nobody is in until they answer, so
+ * there is no fourth state where the event is theirs and unanswered.
+ *
+ * Accepting makes the person a member; their answer is a second write, and it
+ * needs the event on this phone to hang on. So the sync that brings the event
+ * is waited for, and tried once more if it turns out to have been one already
+ * under way when the invite was accepted, which would not have known about
+ * the new membership. If the event still has not arrived the person is in
+ * with no answer given, and the event asks them again when it does.
+ */
+export async function answerInviteAs(
+  calendarId: string,
+  eventId: string,
+  answer: RsvpStatus,
+): Promise<AnswerOutcome> {
+  const outcome = await answerWaitingInvite(calendarId, answer !== "not_going");
+  if (outcome.kind !== "accepted") return outcome;
+  await syncNow();
+  if (getEvent(eventId) === null) await syncNow();
+  if (getEvent(eventId) !== null) setRsvp(calendarId, eventId, "-", answer);
+  return outcome;
+}
+
+/** Say why an invite could not be answered. Nothing to say when it was. */
+export function tellAnswer(outcome: AnswerOutcome): void {
+  if (outcome.kind === "unreachable") {
+    Alert.alert("Can't reach Cal&der", "Check your connection and try again.");
+  } else if (outcome.kind === "signed-out") {
+    Alert.alert("Sign in first", "Sign in from Settings to answer this invite.");
+  } else if (outcome.kind === "gone") {
+    Alert.alert("This invite is no longer there", "The event may have been cancelled.");
+  }
 }

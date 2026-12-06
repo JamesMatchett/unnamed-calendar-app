@@ -1469,10 +1469,22 @@ owner: "a one off event should live in each person's 'my own plans' calendar". O
 calendars the person is in as well, so the own-plans screen, its day view and its board
 list them; an agenda row and the event's header carry the own-plans calendar's name, and
 the event links back there. Each row keeps its real calendar id, so opening, answering and
-editing still act on the calendar it is kept in. Nothing changed on the server. Still to
-come, in this order: a waiting invite drawn in own plans, where answering it accepts
-(the owner chose "only once you answer" over being added at once); any guest able to
-invite and to leave; and moving the event into a shared calendar, where guests who are not
+editing still act on the calendar it is kept in. Nothing changed on the server.
+
+*An invite is drawn on its day too, and answering it accepts.* The owner chose that an
+invited person is in "only once you answer", not at once, so until then there is no
+membership and no event on their phone. The invite itself carries a title, a time, a place
+and who asked, which is enough to draw a row on its day in the agenda, the week, the month
+and My own plans, marked "Sam invited you", with the event's three answers under it. Going
+and Maybe accept the invite (`PUT /v1/me/invites/{id}`) and then record that answer as an
+ordinary RSVP once the sync has brought the event; Can't declines it (`DELETE`). The row
+does not open, because there is no event to show. It is a row made on the phone
+(`invited_by` on the event row type), added only to the lists those screens draw, never to
+`listEvents`, which is also what gets counted. The card under People is still there. If
+the event has not arrived by the time the answer is to be written, the person is in with
+no answer recorded and is asked again by the event itself.
+
+Still to come, in this order: any guest able to invite and to leave; and moving the event into a shared calendar, where guests who are not
 in that calendar keep it in their own plans and the server copies changes of title, time
 and place across. Telling the shared calendar's members about a move was left out of the
 first version on my advice, not yet confirmed by the owner.
@@ -2031,7 +2043,7 @@ assumption, and an amendment from a mistake.
 | 49 | The invite link is an opaque random token made by the server, not a signed one: kept in `INVITE#{sha256(token)}` with the token itself so every inviter is shown the same link, live only while the calendar's `inviteId` names it, and never in the change feed. Joining takes the token alone, in a request body. Every way into a calendar ends in one function that refuses a person's own plans and always makes a member. Amends §7 | §7, §7.1 |
 | 50 | A one-off event is kept in a calendar of its own that is never shown as one, told by its id (`ONE` + ULID) and by nothing stored. It has no link and cannot be given one. People are asked to it by `&handle`, as a `PENDINV#` item under their own user, which counts only while the calendar is active, the asker still owns it and it holds an event that is not cancelled. Accepting ends in the same one function as every other way in. Friendship is not on the server yet, so anybody with a handle can be asked | §4.4, §7.1 |
 | 51 | "Are you going?" is asked on every event except in a person's own plans, and on a one-off event nobody has accepted yet. A calendar made to share asks even while its maker is the only member, where it used to hide the question from any calendar of one: new calendars looked broken beside the example ones, which arrive with members. Who else is going still waits for somebody else. **A trial** (owner, 6 December 2026), which may be reversed; the rule is `asksAttendance` in `@calder/core`, so reversing it is one line | §5.5 |
-| 52 | A one-off event is DRAWN in each guest's own plans and still KEPT in its own hidden calendar (decision 50). The owner asked for it to "live in each person's 'my own plans' calendar"; a copy per person would have to be kept in step, and sharing an own-plans calendar would let guests read each other's diaries (decision 48), so each phone lists the one shared event among its owner's plans and nothing is copied. An invited person is in only once they answer. Later slices, agreed in outline and not built: any guest may invite, and the event may be moved to a shared calendar, where guests who are not members keep it in their own plans. | §7.1 |
+| 52 | A one-off event is DRAWN in each guest's own plans and still KEPT in its own hidden calendar (decision 50). An invite not yet answered is drawn there as well, and answering it Going or Maybe is what accepts it. The owner asked for it to "live in each person's 'my own plans' calendar"; a copy per person would have to be kept in step, and sharing an own-plans calendar would let guests read each other's diaries (decision 48), so each phone lists the one shared event among its owner's plans and nothing is copied. An invited person is in only once they answer. Later slices, agreed in outline and not built: any guest may invite, and the event may be moved to a shared calendar, where guests who are not members keep it in their own plans. | §7.1 |
 
 ---
 

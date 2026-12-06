@@ -712,9 +712,15 @@ and `terraform.tfvars`, the repository variables and GitHub Environments.
   and the "One-off event" label is gone. Seen on a signed-out simulator with a one-off
   event put straight into the database: the agenda row, the event's header and link, and
   the own-plans list. Not seen: a guest's phone, or an event made through the sheet on
-  this build. Not built: slices 2 to 4 (waiting invites in own plans, guests inviting and
-  leaving, the move to a shared calendar). The device-calendar sync screens still group
-  these under "One-off events".
+  this build. The device-calendar sync screens still group these under "One-off events".
+- **An invite to a one-off event is drawn on its day, and answering it accepts** (6
+  December, slice 2 of 4, phone only, same decision). The row says who invited you and
+  carries Going, Maybe and Can't: the first two accept and then RSVP, the third declines.
+  Seen on a signed-out simulator with an invite put straight into the database: the row in
+  the agenda, and "Sign in first" on tapping Going. NOT seen: an invite really accepted or
+  declined, which needs two signed-in accounts, and the row on the My own plans screen.
+  The week and month dots do not count an unanswered invite. Not built: slices 3 and 4
+  (guests inviting and leaving; the move to a shared calendar).
 
 - **"Are you going?" on a calendar of one** (6 December, decision 51, a trial the owner may
   reverse). It was hidden whenever a calendar had one member, so every calendar a tester
