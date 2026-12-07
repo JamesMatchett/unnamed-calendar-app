@@ -672,6 +672,14 @@ async function push(
             `&${asked.handle} isn't their handle any more. Ask them for their new one, then add them again.`,
           );
         }
+        // Or the person was removed between my asking and the ask arriving.
+        // An ask made before a removal does not undo it (ask in repo.ts).
+        if (name !== null && error.status === 409 && why === "removed_since") {
+          Alert.alert(
+            `${name} wasn't invited`,
+            "They were removed after you invited them. Invite them again if you still want them there.",
+          );
+        }
         // A 403 is one of a few things, and the server says which. Somebody
         // I have not asked to be friends who does not take invites from
         // everybody (decision 57), in the words the owner chose: the handle

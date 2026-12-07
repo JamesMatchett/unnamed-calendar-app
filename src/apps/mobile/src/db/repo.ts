@@ -2002,6 +2002,13 @@ const askedMutationId = (calendarId: string, handle: string): string =>
  * the ask if the handle is somebody else's by then (sync.ts tells whoever
  * asked). Somebody added a moment ago by handle has no real id yet: the
  * handle is all there is to mean.
+ *
+ * It also says whether this phone knew the person as removed from the
+ * calendar. An owner's ask is how somebody removed comes back, and an ask
+ * made before a removal can leave the phone after it: held for the hour's
+ * limit, or made offline. One that says "not removed, as far as I knew" is
+ * refused if they are removed by the time it arrives, and asking again,
+ * knowing, is the owner's to do.
  */
 function ask(
   db: ReturnType<typeof getDb>,
@@ -2027,7 +2034,18 @@ function ask(
       askedMutationId(calendarId, person.handle),
       calendarId,
       `/v1/calendars/${calendarId}/invited/${person.handle}`,
-      JSON.stringify(userId.startsWith(LOCAL_PERSON) ? {} : { userId }),
+      JSON.stringify(
+        userId.startsWith(LOCAL_PERSON)
+          ? {}
+          : {
+              userId,
+              removed:
+                db.getFirstSync<{ status: string }>(
+                  "SELECT status FROM members WHERE calendar_id = ? AND user_id = ?",
+                  [calendarId, userId],
+                )?.status === "removed",
+            },
+      ),
       queuedAt,
     ],
   );
@@ -2467,8 +2485,8 @@ export function answerJoinRequest(
   approve: boolean,
 ): void {
   const db = getDb();
-  const request = db.getFirstSync<{ display_name: string }>(
-    "SELECT display_name FROM join_requests WHERE calendar_id = ? AND user_id = ?",
+  const request = db.getFirstSync<{ display_name: string; requested_at: string }>(
+    "SELECT display_name, requested_at FROM join_requests WHERE calendar_id = ? AND user_id = ?",
     [calendarId, userId],
   );
   if (!request) return;
@@ -2496,7 +2514,11 @@ export function answerJoinRequest(
           approve
             ? `/v1/calendars/${calendarId}/members/${userId}`
             : `/v1/calendars/${calendarId}/join-requests/${userId}`,
-          "{}",
+          // An approval says which request it answers, by the time it was
+          // made. This write can sit in the queue while the person is let
+          // in and removed from another phone and asks again, and it is not
+          // an answer to that request. The server refuses it then.
+          approve ? JSON.stringify({ requestedAt: request.requested_at }) : "{}",
           now,
         ],
       );
