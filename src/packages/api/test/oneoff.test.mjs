@@ -3,7 +3,7 @@ import { afterEach, beforeEach, test } from "node:test";
 
 import { GetCommand, PutCommand } from "@aws-sdk/lib-dynamodb";
 
-import { SK, calendarPk, ownPlansCalendarId, userPk } from "@calder/core";
+import { KEPT_INVITES_MAX, SK, calendarPk, ownPlansCalendarId, userPk } from "@calder/core";
 import { TABLE, freshTable } from "./table.mjs";
 
 /**
@@ -1077,6 +1077,181 @@ test("the routes: which refusal it is, a kept invite listed nowhere, and its cou
     const removed = await ask(SARAH, "luke");
     assert.equal(removed.status, 403);
     assert.equal("reason" in removed.body, false);
+  } finally {
+    delete process.env.CALDER_TABLE;
+  }
+});
+
+// --- the two limits on asking somebody who is not a friend (decision 57) --------
+
+/** One more one-off event of James's, numbered. Returns its calendar id. */
+async function another(n) {
+  const calendarId = `ONE01CALMORE${String(n).padStart(2, "0")}`.padEnd(DINNER_CAL.length, "0");
+  assert.equal((await createCalendar(TABLE, calendarId, JAMES, "James", NEW, NOW, db)).ok, true);
+  const eventId = `01EVMORE${String(n).padStart(2, "0")}`.padEnd(DINNER.length, "0");
+  const made = await createEvent(TABLE, calendarId, eventId, JAMES, { ...NEW_EVENT, title: `More ${n}` }, NOW, db);
+  assert.equal(made.ok, true);
+  return calendarId;
+}
+
+const CAP = {
+  ok: false,
+  status: 403,
+  reason: "invite_cap",
+  detail: "no more than 5 invites wait for a friend request to be answered",
+};
+
+test("no more than five invites are kept for one person behind one friend request", async () => {
+  assert.equal(KEPT_INVITES_MAX, 5);
+  await maya();
+  await putProfile(TABLE, OMAR, { displayName: "Omar", handle: "omar" }, NOW, db);
+  assert.equal((await askFriend(TABLE, JAMES, "maya", NOW, db)).ok, true);
+  assert.equal((await askFriend(TABLE, JAMES, "omar", NOW, db)).ok, true);
+
+  const events = [];
+  for (let n = 1; n <= 6; n += 1) events.push(await another(n));
+  for (const calendarId of events.slice(0, 5)) {
+    assert.equal((await inviteByHandle(TABLE, calendarId, JAMES, "maya", NOW, db)).ok, true);
+  }
+  assert.equal(await kept(MAYA, JAMES), 5);
+
+  // The sixth is refused, with the whole answer: why, and nobody's id or name.
+  assert.deepEqual(await inviteByHandle(TABLE, events[5], JAMES, "maya", NOW, db), CAP);
+  assert.equal(await invite(events[5], MAYA), undefined);
+  // Asking again to one of the five writes nothing, so it is not refused.
+  assert.equal((await inviteByHandle(TABLE, events[0], JAMES, "maya", NOW, db)).ok, true);
+  // It is five for each person, not five in all.
+  assert.equal((await inviteByHandle(TABLE, events[5], JAMES, "omar", NOW, db)).ok, true);
+
+  // An event called off leaves room: its invite is worth nothing and is not counted.
+  await deleteCalendar(TABLE, events[0], JAMES, LATER, db);
+  assert.equal((await inviteByHandle(TABLE, events[5], JAMES, "maya", LATER, db)).ok, true);
+  assert.equal(await kept(MAYA, JAMES), 5);
+});
+
+test("the cap is only on invites that are being kept", async () => {
+  await maya();
+  assert.equal((await askFriend(TABLE, JAMES, "maya", NOW, db)).ok, true);
+  const events = [];
+  for (let n = 1; n <= 7; n += 1) events.push(await another(n));
+  for (const calendarId of events.slice(0, 5)) {
+    await inviteByHandle(TABLE, calendarId, JAMES, "maya", NOW, db);
+  }
+  assert.deepEqual(await inviteByHandle(TABLE, events[5], JAMES, "maya", NOW, db), CAP);
+
+  // She lets anybody invite her: they all reach her, and there is no cap.
+  await putProfile(TABLE, MAYA, { openInvites: true }, NOW, db);
+  assert.equal((await inviteByHandle(TABLE, events[5], JAMES, "maya", NOW, db)).ok, true);
+  assert.equal((await waitingInvites(TABLE, MAYA, db)).length, 6);
+
+  // Nor once she has said yes to the request.
+  await putProfile(TABLE, MAYA, { openInvites: false }, NOW, db);
+  assert.deepEqual(await inviteByHandle(TABLE, events[6], JAMES, "maya", NOW, db), CAP);
+  assert.equal((await acceptFriend(TABLE, MAYA, JAMES, NOW, db)).ok, true);
+  assert.equal((await inviteByHandle(TABLE, events[6], JAMES, "maya", NOW, db)).ok, true);
+  assert.equal((await waitingInvites(TABLE, MAYA, db)).length, 7);
+});
+
+const RATE = {
+  ok: false,
+  status: 429,
+  reason: "invite_rate",
+  detail: "too many people who are not your friends asked in the last hour; try again later",
+};
+const limit = () => get(userPk(JAMES), SK.inviteLimit());
+
+test("asking people who are not friends is limited by the hour, and asking friends is not", async () => {
+  await maya();
+  await putProfile(TABLE, MAYA, { openInvites: true }, NOW, db);
+  const events = [];
+  for (let n = 1; n <= 22; n += 1) events.push(await another(n));
+
+  // Friends first, as many as he likes: nothing is counted.
+  for (const calendarId of events) {
+    assert.equal((await inviteByHandle(TABLE, calendarId, JAMES, "sarah", NOW, db)).ok, true);
+  }
+  assert.equal(await limit(), undefined);
+  // Nor is an ask that is refused.
+  await putProfile(TABLE, OMAR, { displayName: "Omar", handle: "omar" }, NOW, db);
+  assert.equal((await inviteByHandle(TABLE, events[0], JAMES, "omar", NOW, db)).status, 403);
+  assert.equal(await limit(), undefined);
+
+  // Twenty to somebody who is not a friend, in one hour.
+  for (const calendarId of events.slice(0, 20)) {
+    assert.equal((await inviteByHandle(TABLE, calendarId, JAMES, "maya", NOW, db)).ok, true);
+  }
+  const counted = await limit();
+  assert.equal(counted.hour, "2026-12-05T12");
+  assert.equal(counted.asked, 20);
+  assert.equal(counted.entityType, "inviteLimit");
+
+  // The twenty-first is refused for now, and nothing is written.
+  assert.deepEqual(await inviteByHandle(TABLE, events[20], JAMES, "maya", NOW, db), RATE);
+  assert.equal(await invite(events[20], MAYA), undefined);
+  assert.equal((await limit()).asked, 20);
+  // Later in the same hour is the same hour.
+  assert.deepEqual(await inviteByHandle(TABLE, events[20], JAMES, "maya", "2026-12-05T12:59:59.000Z", db), RATE);
+
+  // Asking again where an invite stands writes nothing and is not refused,
+  // and a friend can still be asked.
+  assert.equal((await inviteByHandle(TABLE, events[0], JAMES, "maya", NOW, db)).ok, true);
+  assert.equal((await inviteByHandle(TABLE, events[0], JAMES, "luke", NOW, db)).ok, true);
+  // It is his limit. Sarah, a guest of the first, has her own.
+  await acceptInvite(TABLE, events[0], SARAH, "Sarah", NOW, db);
+  await declineInvite(TABLE, events[0], MAYA, db);
+  assert.equal((await inviteByHandle(TABLE, events[0], SARAH, "maya", NOW, db)).ok, true);
+
+  // The next hour starts the count again.
+  assert.equal((await inviteByHandle(TABLE, events[20], JAMES, "maya", "2026-12-05T13:00:00.000Z", db)).ok, true);
+  assert.deepEqual(
+    [(await limit()).hour, (await limit()).asked],
+    ["2026-12-05T13", 1],
+  );
+});
+
+test("an invite kept behind a friend request counts towards the hour as well", async () => {
+  await maya();
+  assert.equal((await askFriend(TABLE, JAMES, "maya", NOW, db)).ok, true);
+  const first = await another(1);
+  assert.equal((await inviteByHandle(TABLE, first, JAMES, "maya", NOW, db)).ok, true);
+  assert.equal((await limit()).asked, 1);
+  // One refused by the cap is not counted.
+  for (let n = 2; n <= 5; n += 1) await inviteByHandle(TABLE, await another(n), JAMES, "maya", NOW, db);
+  assert.equal((await limit()).asked, 5);
+  assert.equal((await inviteByHandle(TABLE, await another(6), JAMES, "maya", NOW, db)).reason, "invite_cap");
+  assert.equal((await limit()).asked, 5);
+});
+
+test("the route says a rate refusal is for now", async () => {
+  process.env.CALDER_TABLE = TABLE;
+  useClient(db);
+  try {
+    await maya();
+    await putProfile(TABLE, MAYA, { openInvites: true }, NOW, db);
+    const calendarId = await another(1);
+    // The hour the route will count in is the real one, so fill that.
+    const hour = new Date().toISOString().slice(0, 13);
+    await db.send(
+      new PutCommand({
+        TableName: TABLE,
+        Item: { PK: userPk(JAMES), SK: SK.inviteLimit(), entityType: "inviteLimit", userId: JAMES, hour, asked: 20 },
+      }),
+    );
+    const result = await route({
+      version: "2.0",
+      routeKey: "PUT /v1/calendars/{calendarId}/invited/{handle}",
+      pathParameters: { calendarId, handle: "maya" },
+      requestContext: { authorizer: { jwt: { claims: { sub: `sub-${JAMES}`, uid: JAMES, name: JAMES } } } },
+    });
+    // Skipped at the turn of an hour, when the route's clock has moved on.
+    if (new Date().toISOString().slice(0, 13) === hour) {
+      assert.equal(result.statusCode, 429);
+      assert.deepEqual(JSON.parse(result.body), {
+        error: "too_many_requests",
+        reason: "invite_rate",
+        detail: RATE.detail,
+      });
+    }
   } finally {
     delete process.env.CALDER_TABLE;
   }

@@ -125,6 +125,12 @@ export const SK = {
   friend: (otherId: UserId) => `FRIEND#${otherId}`,
   /** A request waiting in somebody's partition, from the person named. */
   friendRequest: (fromId: UserId) => `FRIENDREQ#${fromId}`,
+  /**
+   * How many people who are not their friends somebody has asked to an event
+   * in the current hour (decision 57). One item, in their own partition,
+   * written over when the hour changes.
+   */
+  inviteLimit: () => "LIMIT#INVITES",
 
   festivalSession: (sessionId: FestivalSessionId) => `SESS#${sessionId}`,
 } as const;

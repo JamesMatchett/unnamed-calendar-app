@@ -174,6 +174,7 @@ const ERROR_NAMES: Record<number, string> = {
   404: "not_found",
   409: "conflict",
   410: "gone",
+  429: "too_many_requests",
 };
 
 /**
@@ -588,9 +589,9 @@ export async function route(
         iso,
       );
       if (result.ok) return json(200, { invited: result.invited });
-      // The reason goes too: a 403 here is either "they only take invites
-      // from friends" or "only the maker asks back somebody removed", and the
-      // phone tells whoever asked which.
+      // The reason goes too: a 403 here is "they only take invites from
+      // friends", "five are waiting for them already" or "only the maker asks
+      // back somebody removed", and the phone tells whoever asked which.
       return refused(result.status, result.detail, result.reason);
     }
 

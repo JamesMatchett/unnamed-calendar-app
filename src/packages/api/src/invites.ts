@@ -53,6 +53,7 @@ import type {
 import {
   GSI1_KEYS,
   HANDLE_MIN,
+  KEPT_INVITES_MAX,
   SK,
   SK_PREFIX,
   calendarPk,
@@ -89,10 +90,10 @@ interface Fail<S extends number> {
   readonly status: S;
   readonly detail: string;
   /**
-   * A word for the phone, where one status has two meanings and whoever asked
-   * should be told which (inviteByHandle).
+   * A word for the phone, where one status has more than one meaning and
+   * whoever asked should be told which (inviteByHandle).
    */
-  readonly reason?: "friends_only";
+  readonly reason?: "friends_only" | "invite_cap" | "invite_rate";
 }
 
 /**
@@ -743,7 +744,74 @@ export interface Invited {
 
 export type InviteByNameResult =
   | { readonly ok: true; readonly invited: Invited }
-  | Fail<403 | 404 | 409>;
+  | Fail<403 | 404 | 409 | 429>;
+
+/**
+ * How many people who are not their friends one person may ask to events in
+ * an hour (decision 57).
+ *
+ * Friends are not counted: asking a friend is what the app is for. This is
+ * for the two ways of reaching somebody who is not one, a friend request
+ * they have not answered and "Let anyone invite me", where the only other
+ * brake is the API's throttle, which is far above anything a person does.
+ * Twenty covers an evening's planning with a handful of people just added.
+ */
+export const NON_FRIEND_INVITES_PER_HOUR = 20;
+
+/**
+ * Count one more non-friend asked by this person this hour, unless that
+ * would be over the limit. False when it would.
+ *
+ * One item in their own partition, and no transaction. Starting a new hour
+ * and counting on in the same one are each one conditional write, so two
+ * asks at once cannot both take the last place. The new hour is tried first:
+ * of two asks at the turn of the hour one starts it, and the other, finding
+ * it started, counts on. Hours are counted by the clock and not from the
+ * first ask, so a burst across the turn of the hour can reach twice the
+ * limit. It is a brake and not a meter.
+ */
+async function spendNonFriendInvite(
+  table: string,
+  actor: UserId,
+  now: Instant,
+  db: DynamoDBDocumentClient,
+): Promise<boolean> {
+  const hour = now.slice(0, 13);
+  const Key = { PK: userPk(actor), SK: SK.inviteLimit() };
+  const names = { "#hour": "hour", "#asked": "asked" };
+  const tried = async (command: UpdateCommand): Promise<boolean> => {
+    try {
+      await db.send(command);
+      return true;
+    } catch (cause) {
+      if (!isConditionFailure(cause)) throw cause;
+      return false;
+    }
+  };
+  const countOn = (): Promise<boolean> =>
+    tried(
+      new UpdateCommand({
+        TableName: table,
+        Key,
+        UpdateExpression: "SET #asked = #asked + :one",
+        ConditionExpression: "#hour = :hour AND #asked < :max",
+        ExpressionAttributeNames: names,
+        ExpressionAttributeValues: { ":one": 1, ":hour": hour, ":max": NON_FRIEND_INVITES_PER_HOUR },
+      }),
+    );
+  const newHour = (): Promise<boolean> =>
+    tried(
+      new UpdateCommand({
+        TableName: table,
+        Key,
+        UpdateExpression: "SET #hour = :hour, #asked = :one, entityType = :type, userId = :me",
+        ConditionExpression: "attribute_not_exists(#hour) OR #hour <> :hour",
+        ExpressionAttributeNames: names,
+        ExpressionAttributeValues: { ":one": 1, ":hour": hour, ":type": "inviteLimit", ":me": actor },
+      }),
+    );
+  return (await newHour()) || (await countOn());
+}
 
 /**
  * Ask somebody to a one-off event, by their handle.
@@ -791,6 +859,16 @@ export type InviteByNameResult =
  * It is asked after "they are already in", which is about the event and is
  * something whoever asks can see for themselves, and before everything else,
  * so that somebody who may not ask learns nothing more about the person.
+ *
+ * TWO LIMITS, both on asking somebody who is not a friend, and both only
+ * when an invite would be written (asking again where one stands is free).
+ * No more than KEPT_INVITES_MAX may be kept for one person behind one friend
+ * request: they are not shown them, so nothing else would stop a request
+ * arriving with fifty. And no more than NON_FRIEND_INVITES_PER_HOUR in an
+ * hour across everybody. The first is counted from the invites themselves
+ * and is not a lock, so two asks at once can leave one over: a soft cap, as
+ * the owner asked for. The cap is refused for good and the rate for now, so
+ * they are told apart by status as well as by reason.
  */
 export async function inviteByHandle(
   table: string,
@@ -824,12 +902,11 @@ export async function inviteByHandle(
     db,
   );
   if (isActiveMember(theirs)) return { ok: true, invited: { ...invited, state: "member" } };
-  // Friends, or asked to be: the usual cases, and the setting is then never
-  // read. Somebody who has asked ME and had no answer is not either.
-  if (
-    (await between(table, actor, holder.userId, db)) === "none" &&
-    !(await takesInvitesFromAnybody(table, holder.userId, db))
-  ) {
+  // A friend is the usual case, and the setting is then never read. Somebody
+  // who has asked ME and had no answer is not somebody I have asked.
+  const they = await between(table, actor, holder.userId, db);
+  const open = they !== "friends" && (await takesInvitesFromAnybody(table, holder.userId, db));
+  if (they === "none" && !open) {
     return {
       ok: false,
       status: 403,
@@ -858,6 +935,33 @@ export async function inviteByHandle(
   const lapsed =
     waiting !== undefined &&
     (!isActiveMember(by) || (theirs?.wasRemoved === true && !isOwner(by)));
+
+  // The limits on asking somebody who is not a friend. Only when an invite
+  // is about to be written: asking again where one stands writes nothing.
+  if (they !== "friends" && (waiting === undefined || lapsed)) {
+    // Kept behind a friend request, so nothing they can see is growing. Asked
+    // only then: for somebody open to anybody nothing is kept, and the count
+    // would be nought after several reads.
+    if (!open) {
+      const kept = (await keptInvites(table, holder.userId, [actor], db)).get(actor) ?? 0;
+      if (kept >= KEPT_INVITES_MAX) {
+        return {
+          ok: false,
+          status: 403,
+          reason: "invite_cap",
+          detail: `no more than ${KEPT_INVITES_MAX} invites wait for a friend request to be answered`,
+        };
+      }
+    }
+    if (!(await spendNonFriendInvite(table, actor, now, db))) {
+      return {
+        ok: false,
+        status: 429,
+        reason: "invite_rate",
+        detail: "too many people who are not your friends asked in the last hour; try again later",
+      };
+    }
+  }
 
   const invite: PendingInviteItem = {
     ...key,

@@ -153,6 +153,17 @@ const ONE_OFF_PREFIX = "ONE";
 export const newOneOffCalendarId = (): CalendarId =>
   `${ONE_OFF_PREFIX}${ulid()}` as CalendarId;
 
+/**
+ * How many invites to one-off events one person can have being kept for
+ * somebody who has not answered their friend request (decision 57).
+ *
+ * Kept invites are not shown, so nothing else stops them piling up behind a
+ * request, and the number beside the request is the one thing the person is
+ * told. Five is enough for somebody planning in earnest with a person they
+ * have just added. Here because the server enforces it and the phone says it.
+ */
+export const KEPT_INVITES_MAX = 5;
+
 export const isOneOffCalendarId = (calendarId: string): boolean =>
   calendarId.startsWith(ONE_OFF_PREFIX);
 

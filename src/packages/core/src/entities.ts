@@ -51,6 +51,7 @@ export type EntityType =
   | "joinRequest"
   | "friend"
   | "friendRequest"
+  | "inviteLimit"
   | "notification"
   | "festival"
   | "festivalSession"
@@ -445,6 +446,21 @@ export interface FriendItem extends BaseItem {
    */
   readonly handle: string | null;
   readonly displayName: string;
+}
+
+/**
+ * The count behind the limit on asking people who are not friends to events.
+ * `PK = USER#{userId}, SK = LIMIT#INVITES`.
+ *
+ * One item for each person who has ever asked a non-friend. It holds the
+ * hour it is counting and nothing about whom was asked.
+ */
+export interface InviteLimitItem extends BaseItem {
+  readonly entityType: "inviteLimit";
+  readonly userId: UserId;
+  /** The hour being counted, UTC, as the first 13 characters of an instant. */
+  readonly hour: string;
+  readonly asked: number;
 }
 
 /**
