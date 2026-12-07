@@ -4,7 +4,7 @@ import { ScrollView } from "react-native";
 
 import { inviteTokenFrom } from "@calder/core";
 
-import { Field, PrimaryButton, TextField } from "@/components/form";
+import { Field, PrimaryButton, TextField, keyboardScroll } from "@/components/form";
 import { space } from "@/theme";
 
 /**
@@ -29,7 +29,7 @@ export default function PasteInviteScreen() {
     <>
       <Stack.Screen options={{ title: "Join a calendar" }} />
       <ScrollView
-        keyboardShouldPersistTaps="handled"
+        {...keyboardScroll}
         contentContainerStyle={{ padding: space.lg, gap: space.lg }}
       >
         <Field

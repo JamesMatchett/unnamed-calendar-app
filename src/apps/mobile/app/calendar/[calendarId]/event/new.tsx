@@ -11,6 +11,7 @@ import {
   SegmentedGroup,
   TextField,
   ToggleRow,
+  keyboardScroll,
 } from "@/components/form";
 import { Chips } from "@/components/Chips";
 import { PlaceDialog } from "@/components/PlaceDialog";
@@ -406,7 +407,7 @@ export default function NewEventScreen() {
       />
       <ScrollView
         contentContainerStyle={{ padding: space.lg, gap: space.lg }}
-        keyboardShouldPersistTaps="handled"
+        {...keyboardScroll}
       >
         {oneOff ? (
           <Card style={{ flexDirection: "row", alignItems: "center", gap: space.md }}>

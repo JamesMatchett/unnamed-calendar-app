@@ -4,6 +4,8 @@ import { Image, Pressable, Text, View } from "react-native";
 
 import { badgeCounts, getProfile } from "@/db/repo";
 import { pictureUri } from "@/lib/images";
+import type { SearchScope } from "@/lib/searchOpen";
+import { setSearchOpen, useSearchOpen } from "@/lib/searchOpen";
 import { useQuery } from "@/lib/useQuery";
 import { radius, space, type, useTheme } from "@/theme";
 
@@ -187,6 +189,41 @@ export function SyncButton() {
           <Ionicons name="sync" size={13} color={t.color.text} />
         </View>
       </View>
+    </Pressable>
+  );
+}
+
+/**
+ * Search, and what it looks through depends on the tab it is on (decision 59).
+ *
+ * On Agenda it finds events; on Calendars it finds calendars. One icon in one
+ * place, because "find something on this screen" is one idea, and two icons
+ * would be asking people to know the difference before they had typed a letter.
+ *
+ * It opens the search on the screen it is on rather than going anywhere: see
+ * Searchable. Pressed again it closes it, and it is drawn in the accent colour
+ * while open so that the second press is not a guess.
+ *
+ * Between Sync and Activity, so it has a neighbour on each side and takes no
+ * slop sideways from either: see the note on SyncButton for what happens when
+ * two of these reach into the same strip.
+ */
+export function SearchButton({ scope }: { scope: SearchScope }) {
+  const t = useTheme();
+  const open = useSearchOpen(scope);
+
+  return (
+    <Pressable
+      onPress={() => setSearchOpen(scope, !open)}
+      hitSlop={{ top: 10, bottom: 10, left: 0, right: 0 }}
+      accessibilityRole="button"
+      accessibilityLabel={
+        open ? "Close search" : scope === "agenda" ? "Search your agenda" : "Search calendars"
+      }
+      accessibilityState={{ expanded: open }}
+      style={{ paddingLeft: space.lg }}
+    >
+      <Ionicons name="search-outline" size={23} color={open ? t.color.accent : t.color.text} />
     </Pressable>
   );
 }

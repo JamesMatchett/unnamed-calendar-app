@@ -5,6 +5,7 @@ import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-nati
 
 import { PersonRowItem } from "@/components/PersonRowItem";
 import { SearchBar } from "@/components/SearchBar";
+import { keyboardScroll } from "@/components/form";
 import { Card, EmptyState, Muted } from "@/components/ui";
 import {
   type FriendGrants,
@@ -156,7 +157,10 @@ export default function PeopleScreen() {
           ),
         }}
       />
-      <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.xl }}>
+      <ScrollView
+        contentContainerStyle={{ padding: space.lg, gap: space.xl }}
+        {...keyboardScroll}
+      >
         {/* Two kinds of invite, each under its own heading (decision 60): being
             asked to one evening and being asked into a shared calendar are
             different sizes of yes, and in one list the only thing telling

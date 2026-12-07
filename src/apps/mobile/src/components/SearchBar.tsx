@@ -7,10 +7,13 @@ export function SearchBar({
   value,
   onChange,
   placeholder,
+  autoFocus,
 }: {
   value: string;
   onChange: (next: string) => void;
   placeholder: string;
+  /** For a search that has just been opened: the keyboard comes with it. */
+  autoFocus?: boolean;
 }) {
   const t = useTheme();
 
@@ -31,6 +34,7 @@ export function SearchBar({
         onChangeText={onChange}
         placeholder={placeholder}
         placeholderTextColor={t.color.textMuted}
+        autoFocus={autoFocus}
         autoCapitalize="none"
         autoCorrect={false}
         returnKeyType="search"

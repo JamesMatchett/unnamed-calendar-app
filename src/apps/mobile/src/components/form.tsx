@@ -1,7 +1,60 @@
 import type { ReactNode } from "react";
-import { Pressable, Switch, Text, TextInput, View } from "react-native";
+import {
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  Switch,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
 
 import { radius, space, type, useTheme } from "@/theme";
+
+/**
+ * What a scroll view takes when there is a text field in it or above it.
+ *
+ * Three things, kept together because a screen that has one and not the others
+ * is a screen where the keyboard is in the way:
+ *
+ *   - A tap on a button or a row counts while the keyboard is up, instead of
+ *     being spent on putting it away.
+ *   - Dragging the page puts the keyboard away. Somebody who has typed the
+ *     name of an event and then scrolls is looking for the rest of the form,
+ *     and the keyboard was covering half of it with no key that dismisses it.
+ *   - The page scrolls clear of the keyboard. Without it the bottom of the
+ *     form sat underneath: the ticket link is the last field on the event
+ *     form, and typing into it was typing into a field nobody could see.
+ *     This one is iOS only; Android resizes the window itself.
+ */
+export const keyboardScroll = {
+  keyboardShouldPersistTaps: "handled",
+  keyboardDismissMode: "on-drag",
+  automaticallyAdjustKeyboardInsets: true,
+} as const;
+
+/**
+ * Lifts a bottom sheet clear of the keyboard.
+ *
+ * A sheet sits at the foot of the screen, which is where the keyboard comes
+ * up, and a short one is shorter than the keyboard: tapping the search box in
+ * the place sheet hid the box, the list and the Cancel button together, with
+ * nothing left on screen to say where they had gone. This goes round the
+ * backdrop and the sheet inside the Modal, and makes room underneath them.
+ *
+ * iOS only, as above: Android resizes the window, and padding it as well
+ * would lift the sheet twice.
+ */
+export function AboveKeyboard({ children }: { children: ReactNode }) {
+  return (
+    <KeyboardAvoidingView
+      behavior={Platform.OS === "ios" ? "padding" : undefined}
+      style={{ flex: 1 }}
+    >
+      {children}
+    </KeyboardAvoidingView>
+  );
+}
 
 export function Field({
   label,

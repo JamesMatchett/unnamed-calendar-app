@@ -3287,6 +3287,21 @@ export function deleteMyProfile(): void {
  * screen that mixes calendars together. Nobody can RSVP to an event outside
  * their own calendar, so the union is safe to resolve against.
  */
+/**
+ * Everybody else in each of my calendars, for finding a calendar by who is in
+ * it. One read for all of them: the search runs on every keystroke, and a
+ * read per calendar per letter is the kind of cost nobody notices until
+ * somebody is in forty calendars.
+ */
+export function listCalendarPeople(): { calendar_id: string; display_name: string }[] {
+  return getDb().getAllSync<{ calendar_id: string; display_name: string }>(
+    `SELECT calendar_id, display_name FROM members
+      WHERE status = 'active' AND user_id != ?
+      ORDER BY display_name`,
+    [CURRENT_USER_ID],
+  );
+}
+
 export function listMembersForCalendars(
   calendarIds: readonly string[],
 ): MemberRow[] {

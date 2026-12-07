@@ -369,6 +369,29 @@ to Calendars when there are no upcoming events. Ship as a two-tab shell; the thi
 an update, because a visible dead tab makes the app feel unfinished exactly when it can least
 afford to.
 
+**Search: one icon, in place (decision 59)**
+
+Each tab has a search icon in its bar, between sync and Activity. Pressing it does not go
+anywhere. A field opens at the top of the tab, the tab underneath is left exactly as it was
+until something is typed, and what is found then takes the place of the list. Cancel, or the
+icon again, puts the list back where it was.
+
+What it looks through depends on the tab:
+
+- **Agenda** finds events, by what they are called or where they are. Every word typed has
+  to be somewhere in the name or the place. Past events are found too, listed after the
+  ones still to come.
+- **Calendars** finds calendars, trying the ways somebody remembers one in order: its
+  name, then somebody in it, then when it is ("October", "12 Oct", "2027-06-01"; a date
+  with no year means that date in any year). Each calendar is listed once, under the
+  strongest reason. Events that match come last, under their own heading, for the search
+  that was really about one of those. A calendar with no dates is never found by date.
+
+All of it runs over the phone's own copy, which already holds every calendar the person is
+in, so there is nothing the server could find that this cannot, and it works with no
+signal. The matching is in `@calder/core` so that it is tested and so the website can use
+the same rules.
+
 **Inside a calendar: calendar → day → event**
 
 The calendar screen shows name, description, date range, a day selector, the member list and
@@ -3003,6 +3026,7 @@ assumption, and an amendment from a mistake.
 | 56 | "Let anyone invite me" is `openInvites` on the profile, off unless turned on, set through `PUT /v1/me/profile` and taken only as `true` or `false`. It is the person's own to read: it is on the view of one's own profile and on nothing shown to anybody else. The phone keeps a copy to draw its switch from and takes the account's answer at sign-in, when Settings opens and after each profile write. Nothing read it when it was made; the rule that does is decision 57 | §7.3, §4.3 |
 | 57 | Who may be asked by name, and when they see it. A friend, or somebody who has switched on "Let anyone invite me", is asked and shown the invite. Somebody the asker has asked to be friends is asked and answered the same, and the invite is kept: whether an invite has reached a person is worked out each time it is read, from the friendship and the setting, so accepting the request delivers it with nothing written, and until then the request says only how many events and calendars its sender has asked them to. Anybody else is refused with a 403 that says why and names nobody. Each asker's invite is its own item (`PENDINV#{cid}#{asker}`), so nobody's asking replaces or blocks anybody else's, and the person is shown a thing once, under the earliest invite that has reached them. No more than five things may be asked of one person while the two are not friends: the asker's own tally (`ASKED#{other}`), one conditional write, which only grows and goes when they become friends, so a refusal says nothing about any invite. The number beside a request counts that tally, so it is never more than five, and no answer to something the person has not been shown moves it: their yes, no or leaving removes only invites they have been shown. No more than twenty non-friends may be asked in an hour (one counter item under the asker; a 429, which the phone keeps and sends again). The owner's choices of 6 and 7 December 2026; the shape of the cap came out of seven independent reviews, and so did `admissions`, the count on a membership that a write letting somebody in must find as its caller read it, the two things an owner's request now says of what its phone knew (which request an approval answers; whether an ask knew of a removal), and `askedBack`, the count an owner's invite to somebody removed must carry to be what brings them back, checked where the invite is used | §7.3, §7.1, §4.3 |
 | 58 | A named person can be asked to an ordinary calendar, and the invite is the calendar's link addressed to one person: only whoever may hand out the link may ask, saying yes goes through the calendar's approval exactly as the link does (a join request where an owner approves, straight in where not), the invite stands only while its maker may still invite, and somebody removed is asked back by an owner only. Who may be asked, the kept invites and both limits are decision 57's, with calendars counted beside events. Same routes as a one-off event's invites; a person's own plans takes none. The owner asked for it on 7 December 2026 | §7.1, §7.3 |
+| 59 | Search is one icon in the bar of each tab, and it opens on the screen it is on, not on a page of its own: a field appears over the tab, the tab stays as it was until something is typed, and what is found then takes the list's place. On Agenda it finds events by name or place, across all of time. On Calendars it finds calendars by name, then by who is in them, then by when they are, in that order and each calendar once, and under those the events that match, headed as events. It reads only what the phone already holds, so it works offline and needs no route; the rules are in `@calder/core` (`search.ts`) and tested there. The icon stays in the bar and nothing is pushed because the owner asked for exactly that after seeing a version that opened a search page. | §3.5 |
 | 60 | On People, invites to an event and invites to a calendar are two sections, "Event invites" then "Calendar invites", not one list. Saying yes to an evening and joining a shared calendar are different sizes of yes, and in one list only a button's wording told them apart. Events stay first because they are dated. A section with nothing in it is not drawn, and with no invites at all there is one line saying so. Drawing only: the tables, the answers and the People badge are unchanged. From the owner's notes on build 7 | §7.1 |
 
 ---
