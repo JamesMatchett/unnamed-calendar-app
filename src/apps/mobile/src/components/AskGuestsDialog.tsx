@@ -3,7 +3,13 @@ import { Modal, Pressable, ScrollView, Text, View } from "react-native";
 
 import { PrimaryButton } from "@/components/form";
 import { Muted } from "@/components/ui";
-import { askToOneOff, listAsked, listInvitablePeople, listMembers } from "@/db/repo";
+import {
+  askToOneOff,
+  invitableCaption,
+  listAsked,
+  listInvitablePeople,
+  listMembers,
+} from "@/db/repo";
 import { useQuery } from "@/lib/useQuery";
 import { radius, space, type, useTheme } from "@/theme";
 
@@ -88,6 +94,7 @@ export function AskGuestsDialog({
                 : waiting.has(p.user_id)
                   ? "Invited"
                   : null;
+              const caption = invitableCaption(p);
               return (
                 <View
                   key={p.user_id}
@@ -104,11 +111,8 @@ export function AskGuestsDialog({
                 >
                   <View style={{ flex: 1, gap: 2 }}>
                     <Text style={{ ...type.body, color: t.color.text }}>{p.display_name}</Text>
-                    {p.display_name === `&${p.handle}` ? null : (
-                      <Text style={{ ...type.caption, color: t.color.textMuted }}>
-                        &{p.handle}
-                        {p.example ? " · Example, stays on this phone" : ""}
-                      </Text>
+                    {caption === null ? null : (
+                      <Text style={{ ...type.caption, color: t.color.textMuted }}>{caption}</Text>
                     )}
                   </View>
                   {state !== null ? (

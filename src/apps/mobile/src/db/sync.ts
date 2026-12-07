@@ -646,12 +646,20 @@ async function push(
             `Nobody on Cal&der has the handle &${asked.handle} yet. Ask them for their code again once they've set one.`,
           );
         }
-        // A 403 is a guest asking back somebody the event's maker removed
-        // (decision 53). Said plainly, or the name just vanishes.
+        // A 403 is one of two things, and the server says which. Somebody
+        // who is not my friend and does not take invites from everybody
+        // (decision 57), in the words the owner chose: the handle I typed,
+        // and nothing about them that the server did not say. Or a guest
+        // asking back somebody the event's maker removed (decision 53).
+        // Said plainly either way, or the name just vanishes.
         if (name !== null && error.status === 403) {
+          const friendsOnly =
+            (error.body as { reason?: unknown } | undefined)?.reason === "friends_only";
           Alert.alert(
             `${name} wasn't invited`,
-            "They were removed from this event, so only whoever made it can invite them back.",
+            friendsOnly
+              ? `&${asked.handle} only takes invites from friends.`
+              : "They were removed from this event, so only whoever made it can invite them back.",
           );
         }
       }

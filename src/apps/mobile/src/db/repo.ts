@@ -1784,6 +1784,8 @@ export interface InvitablePerson {
   display_name: string;
   /** One of the example people, who exist on this phone and nowhere else. */
   example: boolean;
+  /** They have said yes to being friends, so an invite will reach them. */
+  friend: boolean;
 }
 
 /**
@@ -1796,22 +1798,46 @@ export const isExamplePerson = (userId: string): boolean => userId.startsWith("0
 /**
  * Everybody you have added, whether or not they have answered.
  *
- * Both, because somebody who has not answered a friend request yet is still
- * somebody you would want to ask, and the server does not yet mind who asks
- * whom (that is the rule still to come, decision 54). What reaches them is
- * their handle, which the server can look up.
+ * Friends, whom the server lets you ask (decision 57). And people who have
+ * not answered your request yet, because the server lets you ask them too if
+ * they have switched on "Let anyone invite me", and this phone is not told
+ * who has: that is theirs to say, and it is given away only in the refusal.
+ * So they are offered, marked (invitableCaption), and whoever asks is told
+ * when the server says no (sync.ts). What reaches them is their handle.
  */
 export function listInvitablePeople(): InvitablePerson[] {
   return getDb()
-    .getAllSync<{ user_id: string; handle: string; display_name: string }>(
-      `SELECT d.user_id, d.handle, d.display_name
+    .getAllSync<{ user_id: string; handle: string; display_name: string; friend: number }>(
+      `SELECT d.user_id, d.handle, d.display_name, f.status = 'accepted' AS friend
          FROM friends f JOIN directory d ON d.user_id = f.user_id
         WHERE f.status IN ('accepted', 'pending_out') AND d.user_id != ?
         ORDER BY d.display_name`,
       [CURRENT_USER_ID],
     )
-    .map((row) => ({ ...row, example: isExamplePerson(row.user_id) }));
+    .map((row) => ({ ...row, friend: row.friend === 1, example: isExamplePerson(row.user_id) }));
 }
+
+/**
+ * The small line under somebody's name where they are picked: their handle,
+ * and whatever means an invite may go nowhere. Null when there is nothing to
+ * say. One function, so both places people are picked say it the same way.
+ *
+ * Said where they are picked, so that an invite which goes nowhere is not a
+ * surprise later.
+ */
+export const invitableCaption = (p: InvitablePerson): string | null => {
+  const parts = [
+    // Somebody added by their handle alone is named by it, and saying it
+    // twice tells nobody anything.
+    p.display_name === `&${p.handle}` ? null : `&${p.handle}`,
+    p.example
+      ? "Example, stays on this phone"
+      : p.friend
+        ? null
+        : "Not a friend yet, so they may not get the invite",
+  ].filter((part): part is string => part !== null);
+  return parts.length === 0 ? null : parts.join(" · ");
+};
 
 /**
  * Make a one-off event and ask people to it.
@@ -1926,9 +1952,10 @@ function ask(
  * Ask one more person to a one-off event that already exists.
  *
  * Anybody in the event may (decision 53), so this is the same write whether
- * I made the event or came to it as a guest. The server is what says no, to
- * a guest asking back somebody its maker removed, and the queue tells
- * whoever asked when it does (sync.ts).
+ * I made the event or came to it as a guest. The server is what says no: to
+ * a guest asking back somebody its maker removed, and to anybody asking a
+ * person who is not their friend and does not take invites from everybody
+ * (decision 57). The queue tells whoever asked when it does (sync.ts).
  */
 export function askToOneOff(calendarId: string, userId: string): void {
   if (!isOneOffCalendarId(calendarId)) return;

@@ -5,7 +5,7 @@ import { Modal, Pressable, ScrollView, Text, View } from "react-native";
 
 import { PrimaryButton, Segmented } from "@/components/form";
 import { Muted } from "@/components/ui";
-import { listCalendarsICanPostTo, listInvitablePeople } from "@/db/repo";
+import { invitableCaption, listCalendarsICanPostTo, listInvitablePeople } from "@/db/repo";
 import { OWN_PLANS_ID } from "@/db/seed";
 import { formatDateRange } from "@/lib/format";
 import { useQuery } from "@/lib/useQuery";
@@ -207,6 +207,7 @@ export function AddEventButton() {
                 </Muted>
                 {people.map((p) => {
                   const picked = chosen.includes(p.user_id);
+                  const caption = invitableCaption(p);
                   return (
                     <Pressable
                       key={p.user_id}
@@ -228,14 +229,9 @@ export function AddEventButton() {
                         <Text style={{ ...type.body, color: t.color.text }}>
                           {p.display_name}
                         </Text>
-                        {/* Somebody added by their handle alone is named by
-                            it, and saying it twice tells nobody anything. */}
-                        {p.display_name === `&${p.handle}` ? null : (
+                        {caption === null ? null : (
                           <Text style={{ ...type.caption, color: t.color.textMuted }}>
-                            &{p.handle}
-                            {/* Said here, where they are picked, so an invite
-                                that goes nowhere is not a surprise later. */}
-                            {p.example ? " · Example, stays on this phone" : ""}
+                            {caption}
                           </Text>
                         )}
                       </View>
