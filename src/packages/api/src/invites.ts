@@ -78,7 +78,7 @@ import {
 
 import { type Granted, accessTo } from "./access.js";
 import { client } from "./db.js";
-import { areFriends } from "./friends.js";
+import { areFriends, between } from "./friends.js";
 import { holderOf, takesInvitesFromAnybody } from "./profile.js";
 
 const isConditionFailure = (cause: unknown): boolean =>
@@ -770,12 +770,17 @@ export type InviteByNameResult =
  * it has since left or been removed: that one is replaced, or the person
  * could never be asked again while it sat there.
  *
- * WHO CAN BE ASKED IS A FRIEND (decision 57), or somebody who has said that
- * anybody may ask them (decision 56). Without this, one account could put an
- * event's name and its own in front of any other, as often as it liked, and
- * a handle is not hard to come by. Friendship is the question `areFriends`
- * answers: each of the two has said yes to the other, so a request nobody
- * answered, or one that was ignored, counts for nothing.
+ * WHO CAN BE ASKED (decision 57). A friend, or somebody who has said that
+ * anybody may ask them (decision 56): their invite is shown to them at once.
+ * And somebody the asker has asked to be friends, who has not said yes: the
+ * invite is kept for them and they are not shown it until they do (`reaching`
+ * below says how). Anybody else is refused. Without this, one account could
+ * put an event's name and its own in front of any other, as often as it
+ * liked, and a handle is not hard to come by.
+ *
+ * Somebody asked and somebody who is a friend are answered alike, with
+ * nothing to say the invite is being kept. An asker who had been ignored
+ * would otherwise learn it here.
  *
  * The refusal says why, because the owner chose that it should (6 December
  * 2026): a name that vanished from "Invited" with no reason would be read as
@@ -786,11 +791,6 @@ export type InviteByNameResult =
  * It is asked after "they are already in", which is about the event and is
  * something whoever asks can see for themselves, and before everything else,
  * so that somebody who may not ask learns nothing more about the person.
- *
- * It is a rule about asking and is checked when somebody asks. An invite made
- * while two people were friends still stands if they stop being friends: it
- * is the invited person's by then, to accept or to decline, and it lets in
- * nobody who was not asked.
  */
 export async function inviteByHandle(
   table: string,
@@ -824,9 +824,10 @@ export async function inviteByHandle(
     db,
   );
   if (isActiveMember(theirs)) return { ok: true, invited: { ...invited, state: "member" } };
-  // Friends first: it is the usual case, and the setting is then never read.
+  // Friends, or asked to be: the usual cases, and the setting is then never
+  // read. Somebody who has asked ME and had no answer is not either.
   if (
-    !(await areFriends(table, actor, holder.userId, db)) &&
+    (await between(table, actor, holder.userId, db)) === "none" &&
     !(await takesInvitesFromAnybody(table, holder.userId, db))
   ) {
     return {
@@ -939,6 +940,100 @@ async function standing(
 }
 
 /**
+ * Whether an invite has reached the person it is for: whether they are shown
+ * it, and can say yes to it (decision 57).
+ *
+ * It has when whoever made it is their friend, or when they take invites
+ * from anybody. An invite from somebody who has only asked to be friends is
+ * kept and has not reached them. Saying yes to the request is what delivers
+ * it, with nothing to write: this is asked afresh each time.
+ *
+ * So it follows the friendship both ways. An invite from somebody who stops
+ * being a friend stops being shown, and is shown again if they are friends
+ * again while the event still stands.
+ *
+ * The answer for one person is worked out once however many of their invites
+ * are read, and the setting is read only if somebody is not a friend.
+ */
+const reaching = (
+  table: string,
+  invitee: UserId,
+  db: DynamoDBDocumentClient,
+): ((asker: UserId) => Promise<boolean>) => {
+  let open: Promise<boolean> | undefined;
+  const friends = new Map<UserId, Promise<boolean>>();
+  return async (asker) => {
+    let friend = friends.get(asker);
+    if (friend === undefined) {
+      friend = areFriends(table, invitee, asker, db);
+      friends.set(asker, friend);
+    }
+    if (await friend) return true;
+    open ??= takesInvitesFromAnybody(table, invitee, db);
+    return open;
+  };
+};
+
+/** Every invite by name in somebody's own partition, whatever it is worth. */
+async function invitesFor(
+  table: string,
+  invitee: UserId,
+  db: DynamoDBDocumentClient,
+): Promise<PendingInviteItem[]> {
+  const mine: PendingInviteItem[] = [];
+  let cursor: Record<string, unknown> | undefined;
+  do {
+    const page = await db.send(
+      new QueryCommand({
+        TableName: table,
+        KeyConditionExpression: "PK = :pk AND begins_with(SK, :prefix)",
+        ExpressionAttributeValues: {
+          ":pk": userPk(invitee),
+          ":prefix": SK_PREFIX.pendingInviteForUser,
+        },
+        ...(cursor === undefined ? {} : { ExclusiveStartKey: cursor }),
+      }),
+    );
+    mine.push(...((page.Items ?? []) as PendingInviteItem[]));
+    cursor = page.LastEvaluatedKey;
+  } while (cursor !== undefined);
+  return mine;
+}
+
+/**
+ * How many invites each of these people has made me that are being kept
+ * until I say yes to their friend request.
+ *
+ * This is the one thing I am told about them: a number beside the request,
+ * "they have invited you to 2 events". Not which events, or when, or where.
+ * Those come with the invites themselves once we are friends.
+ *
+ * Only invites that would be worth something are counted, by the same
+ * `standing` that decides what is listed, so the number is how many will
+ * appear. One that has reached me already is listed on its own and is not
+ * counted here, which makes every count nought for somebody who takes
+ * invites from anybody.
+ */
+export async function keptInvites(
+  table: string,
+  me: UserId,
+  from: readonly UserId[],
+  db: DynamoDBDocumentClient = client(),
+): Promise<Map<UserId, number>> {
+  const counts = new Map<UserId, number>();
+  if (from.length === 0) return counts;
+  const asked = new Set(from);
+  const reaches = reaching(table, me, db);
+  for (const invite of await invitesFor(table, me, db)) {
+    if (!asked.has(invite.invitedBy)) continue;
+    if (await reaches(invite.invitedBy)) continue;
+    if ((await standing(table, invite, me, db)) === null) continue;
+    counts.set(invite.invitedBy, (counts.get(invite.invitedBy) ?? 0) + 1);
+  }
+  return counts;
+}
+
+/**
  * What somebody asked to a one-off event is told before they answer.
  *
  * More than a link's preview gives, and deliberately: this person was chosen
@@ -956,32 +1051,20 @@ export interface WaitingInvite {
   readonly invitedAt: Instant;
 }
 
-/** The caller's own invites that can still be used, soonest event first. */
+/**
+ * The caller's own invites that have reached them and can still be used,
+ * soonest event first. One being kept for a friend request they have not
+ * answered is not here (`reaching`); `keptInvites` counts those.
+ */
 export async function waitingInvites(
   table: string,
   actor: UserId,
   db: DynamoDBDocumentClient = client(),
 ): Promise<WaitingInvite[]> {
-  const mine: PendingInviteItem[] = [];
-  let cursor: Record<string, unknown> | undefined;
-  do {
-    const page = await db.send(
-      new QueryCommand({
-        TableName: table,
-        KeyConditionExpression: "PK = :pk AND begins_with(SK, :prefix)",
-        ExpressionAttributeValues: {
-          ":pk": userPk(actor),
-          ":prefix": SK_PREFIX.pendingInviteForUser,
-        },
-        ...(cursor === undefined ? {} : { ExclusiveStartKey: cursor }),
-      }),
-    );
-    mine.push(...((page.Items ?? []) as PendingInviteItem[]));
-    cursor = page.LastEvaluatedKey;
-  } while (cursor !== undefined);
-
+  const reaches = reaching(table, actor, db);
   const out: WaitingInvite[] = [];
-  for (const invite of mine) {
+  for (const invite of await invitesFor(table, actor, db)) {
+    if (!(await reaches(invite.invitedBy))) continue;
     const found = await standing(table, invite, actor, db);
     if (found === null) continue;
     const { asker, event } = found;
@@ -1052,6 +1135,10 @@ export async function acceptInvite(
     return { ok: true, outcome: "already", calendar, membership: prior };
   }
   if (invite === undefined) return GONE;
+  // One being kept until they answer a friend request cannot be used either.
+  // They are not shown it, so a yes to it could only come from a calendar id
+  // learned some other way, and the answer is the one for no invite at all.
+  if (!(await reaching(table, actor, db)(invite.invitedBy))) return GONE;
   const found = await standing(table, invite, actor, db);
   if (found === null) return GONE;
 

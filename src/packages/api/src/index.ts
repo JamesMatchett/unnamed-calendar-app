@@ -41,6 +41,7 @@ import {
   inviteByHandle,
   inviteLink,
   joinByInvite,
+  keptInvites,
   previewInvite,
   replaceInviteLink,
   waitingInvites,
@@ -73,7 +74,7 @@ export { UID_CLAIM, resolveUserId, useClient } from "./identity.js";
 export { accessTo } from "./access.js";
 export { createCalendar, deleteCalendar, editCalendar, listCalendars } from "./calendars.js";
 export { createEvent, deleteEvent, editEvent } from "./events.js";
-export { acceptFriend, areFriends, askFriend, listFriends, removeFriend } from "./friends.js";
+export { acceptFriend, areFriends, askFriend, between, listFriends, removeFriend } from "./friends.js";
 export {
   acceptInvite,
   approveJoin,
@@ -83,6 +84,7 @@ export {
   inviteIdOf,
   inviteLink,
   joinByInvite,
+  keptInvites,
   previewInvite,
   replaceInviteLink,
   waitingInvites,
@@ -648,7 +650,22 @@ export async function route(
     case "GET /v1/me/friends": {
       const who = caller(event);
       if (!who.ok) return who.result;
-      return json(200, await listFriends(env("CALDER_TABLE"), who.userId));
+      const lists = await listFriends(env("CALDER_TABLE"), who.userId);
+      // Beside each request, how many events its sender has asked the caller
+      // to. Those invites are kept until the caller says yes (decision 57),
+      // and this number is all that is said of them before then.
+      const kept = await keptInvites(
+        env("CALDER_TABLE"),
+        who.userId,
+        lists.waiting.map((person) => person.userId),
+      );
+      return json(200, {
+        ...lists,
+        waiting: lists.waiting.map((person) => ({
+          ...person,
+          invitedToEvents: kept.get(person.userId) ?? 0,
+        })),
+      });
     }
 
     // Say yes to the request somebody sent me, or end whatever there is
