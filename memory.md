@@ -779,6 +779,19 @@ and `terraform.tfvars`, the repository variables and GitHub Environments.
 
 ### Done since
 
+- **Add from a day** (7 December, the owner's note after build 8 was started). A day
+  opened on a calendar has the same "+ Add" button, bottom right, as the agenda and the
+  calendar's own screen, for whoever may add to that calendar. It opens the form with
+  that day already set. The form now treats a day and a time handed to it separately:
+  the day is kept whatever the title says ("Dinner tomorrow" does not move it), and a
+  time typed in the title is still read ("Dinner at 7pm"). The catch-up finder hands
+  over both, so nothing changes for it. The empty day's "Add an event" button, which
+  was drawn with nothing to do and so never showed, now does the same. The three Add
+  pills are one component, `FloatingAddButton`. Not on the sideways hour view. Seen on
+  a signed-out simulator with the example data. Not in build 8. **Noticed and left:**
+  typing "at 7pm" into the title leaves "7p" in Where, because the place is set from the
+  sentence as it is typed and never taken back; that is on main already and happens on
+  every route into the form.
 - **Activity is made from sync** (7 December, decision 62; Architecture §7.5). The bell
   had nothing to count on a real phone because the server writes no Activity items. The
   owner chose the phone-only first step and this list: somebody else adds an event to a

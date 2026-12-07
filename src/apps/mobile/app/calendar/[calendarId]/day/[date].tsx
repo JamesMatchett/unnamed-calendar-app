@@ -8,6 +8,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { DayTimeline } from "@/components/DayTimeline";
 import { EventRow } from "@/components/EventRow";
+import { FloatingAddButton } from "@/components/FloatingAddButton";
 import { PresenceStrip } from "@/components/PresenceStrip";
 import { EmptyState } from "@/components/ui";
 import {
@@ -15,6 +16,7 @@ import {
   listEventsAndInvites,
   listMembers,
   listRsvpsForCalendar,
+  myMembership,
   presenceForDay,
 } from "@/db/repo";
 import { OWN_PLANS_ID } from "@/db/seed";
@@ -70,6 +72,19 @@ export default function DayScreen() {
   const showPresence =
     calendar?.collect_availability === 1 && calendarId !== OWN_PLANS_ID;
 
+  // Whoever may add to the calendar may add to this day of it: the same rule
+  // as the calendar's own screen, which is where this day was opened from.
+  const me = useQuery(`me:${calendarId}`, () => myMembership(calendarId));
+  const canAdd = me?.role === "owner" || calendar?.allow_member_events === 1;
+  // Somebody who opened a day and pressed Add means that day. The form is
+  // told, so the date is already right and the first thing to type is what it
+  // is (the owner's note from testing build 7).
+  const addHere = () =>
+    router.push({
+      pathname: "/calendar/[calendarId]/event/new",
+      params: { calendarId, on: date },
+    });
+
   if (onThisDay.length === 0 && !showPresence) {
     return (
       <>
@@ -83,7 +98,9 @@ export default function DayScreen() {
           title="Nothing on this day"
           body="A free day is a feature, not a bug. Add something if you'd rather it weren't."
           actionLabel="Add an event"
+          onAction={canAdd ? addHere : undefined}
         />
+        {canAdd ? <FloatingAddButton onPress={addHere} /> : null}
       </>
     );
   }
@@ -123,7 +140,13 @@ export default function DayScreen() {
         insetTop={insets.top}
         onBack={() => router.back()}
       />
-      <ScrollView contentContainerStyle={{ padding: space.lg }}>
+      <ScrollView
+        contentContainerStyle={{
+          padding: space.lg,
+          // Room for the last row to be scrolled clear of the Add button.
+          paddingBottom: canAdd ? ADD_CLEARANCE : space.lg,
+        }}
+      >
         <View style={{ gap: space.lg }}>
           {showPresence ? (
             <View style={{ gap: space.sm }}>
@@ -166,9 +189,13 @@ export default function DayScreen() {
           </Text>
         </View>
       </ScrollView>
+      {canAdd ? <FloatingAddButton onPress={addHere} /> : null}
     </>
   );
 }
+
+/** The Add button's height and its gap from the bottom, with a little over. */
+const ADD_CLEARANCE = 96;
 
 /**
  * The day screen owns its header rather than letting the navigator draw one.

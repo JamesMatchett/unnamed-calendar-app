@@ -91,7 +91,9 @@ export default function NewEventScreen() {
   /**
    * `on` and `at` prefill the form. They come from the catch-up finder, which
    * has already worked out a time that suits two people: dropping them here and
-   * making the person type it again would throw away the only hard part.
+   * making the person type it again would throw away the only hard part. A day
+   * opened on a calendar sends `on` alone: the day is settled and the time is
+   * still to be said.
    */
   const { calendarId, on, at, with: withName, invite, guests } = useLocalSearchParams<{
     calendarId: string;
@@ -215,13 +217,15 @@ export default function NewEventScreen() {
   /**
    * The fields somebody has set by hand, which the parser then leaves alone.
    *
-   * A time arriving from the catch-up finder counts as set by hand: it was
-   * chosen on the previous screen, and a stray word in the title must not move
-   * it.
+   * A day or a time arriving from another screen counts as set by hand: it was
+   * chosen there, and a stray word in the title must not move it. Each on its
+   * own, so that somebody adding to a day they opened can still type "Dinner
+   * 7pm" and have the time read, while "Dinner tomorrow" leaves the day alone.
    */
-  const [edited, setEdited] = useState<Partial<Record<Field, boolean>>>(
-    on || at ? { date: true, time: true } : {},
-  );
+  const [edited, setEdited] = useState<Partial<Record<Field, boolean>>>({
+    ...(on ? { date: true } : {}),
+    ...(at ? { time: true } : {}),
+  });
   const setTouched = (field: Field) =>
     setEdited((current) => ({ ...current, [field]: true }));
 
