@@ -287,15 +287,18 @@ This is the one large piece of code between here and a useful test.
           and the invites themselves once they accept. Anybody else is refused, and the
           phone says "&sam only takes invites from friends." Two limits: five things
           asked of one person while you are not friends, and twenty asks of people who
-          are not friends in an hour (you confirmed twenty). Five independent
+          are not friends in an hour (you confirmed twenty). Six independent
           reviews; the second and third are why each asker now has an invite of their
           own and why the five is a tally of what the asker did, not a count of what
           is waiting, the fourth is why the number on a request counts that tally
           and why a no removes only what you were shown, and the fifth is why a
           membership counts the times its person has been let in (a slow yes or a
           slow approval could still put back somebody removed) and why ids are now
-          checked where calendars and events are made (Architecture §7.3 says what
-          each found). **The fifth review's fixes have been reviewed by nobody.**
+          checked where calendars and events are made, and the sixth is why an
+          approval says which request it answers and an ask says whether it knew of
+          a removal (an owner's own late request could still bring back somebody
+          removed) (Architecture §7.3 says what each found). **The sixth review's
+          fixes have been reviewed by nobody.**
           **Yours to overrule:** the five does not come back when an
           event is called off or left, only when the two become friends; invites you
           were shown as a friend come back, uncounted, if you become friends again;
@@ -386,7 +389,9 @@ Found on the first phone run, 5 December:
       been pulled, so it was build 1's code again. Left out: the profile picture still stays on the phone
       that picked it (event photos are uploaded now, see below); pictures of a deleted calendar are not removed from the bucket; a
       replaced cover's copy stays in the phone's cache folder until iOS clears it.
-- [ ] **A deleted calendar's id can be used again once its META item has expired.** Found
+- [x] **A deleted calendar's id can be used again once its META item has expired.** Fixed
+      with decision 57's last fixes (7 December): a create is refused where anybody's
+      membership is under the id and no META is. What follows is how it was found. Found
       while reviewing the upload, not caused by it. `createCalendar` is a conditional put
       on META alone, and the 30-day TTL removes META while events, memberships and the
       change log stay in the partition. Whoever re-creates that id becomes owner of what
