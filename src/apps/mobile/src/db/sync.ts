@@ -663,7 +663,16 @@ async function push(
             `Nobody on Cal&der has the handle &${asked.handle} yet. Ask them for their code again once they've set one.`,
           );
         }
-        // A 403 is one of three things, and the server says which. Somebody
+        // A 409 with this word is a handle that is somebody else's now.
+        // The ask said who was meant (ask in repo.ts), so nobody was asked.
+        const why = (error.body as { reason?: unknown } | undefined)?.reason;
+        if (name !== null && error.status === 409 && why === "handle_moved") {
+          Alert.alert(
+            `${name} wasn't invited`,
+            `&${asked.handle} isn't their handle any more. Ask them for their new one, then add them again.`,
+          );
+        }
+        // A 403 is one of a few things, and the server says which. Somebody
         // I have not asked to be friends who does not take invites from
         // everybody (decision 57), in the words the owner chose: the handle
         // I typed, and nothing about them that the server did not say.
@@ -671,8 +680,17 @@ async function push(
         // invites waiting as are kept for one person. Or a guest asking back
         // somebody the event's maker removed (decision 53). Said plainly
         // each time, or the name just vanishes.
+        //
+        // The removal is said only when it is known to be one: by its word,
+        // or, from a server older than the word, by being the API's own 403
+        // with none, which on this route was only ever the removal. A 403
+        // from anything in front of the API says nothing about anybody, and
+        // must not be read as "they were removed".
         if (name !== null && error.status === 403) {
-          const reason = (error.body as { reason?: unknown } | undefined)?.reason;
+          const answer = error.body as { reason?: unknown; error?: unknown } | undefined;
+          const reason = answer?.reason;
+          const removed =
+            reason === "removed" || (reason === undefined && answer?.error === "forbidden");
           // And for a calendar (decision 58), not being somebody who may
           // invite to it at all.
           Alert.alert(
@@ -683,9 +701,11 @@ async function push(
                 ? `They haven't accepted your friend request yet, and you've already invited them to ${KEPT_INVITES_MAX} things. You can invite them to more once they accept.`
                 : reason === "owners_only"
                   ? "Only an owner can invite people to this calendar."
-                  : isOneOffCalendarId(asked.calendarId)
-                    ? "They were removed from this event, so only whoever made it can invite them back."
-                    : "They were removed from this calendar, so only an owner can invite them back.",
+                  : !removed
+                    ? "Cal&der wouldn't send that invite. Try again later."
+                    : isOneOffCalendarId(asked.calendarId)
+                      ? "They were removed from this event, so only whoever made it can invite them back."
+                      : "They were removed from this calendar, so only an owner can invite them back.",
           );
         }
       }

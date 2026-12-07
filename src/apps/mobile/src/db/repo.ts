@@ -29,6 +29,7 @@ import {
   normaliseHandle,
   classifyPresence,
   isActionable,
+  isAskableCalendarId,
   isDeviceOnlyCover,
   isOneOffCalendarId,
   newCalendarId,
@@ -1993,6 +1994,13 @@ const askedMutationId = (calendarId: string, handle: string): string =>
  * write takes its turn in the queue (createOneOffEvent says why that
  * matters). An example person or an example calendar is written down and
  * not sent: the server has never heard of either.
+ *
+ * The ask is by handle, and a handle can change hands between now and when
+ * the queue sends it. An invite cannot be taken back, so where this phone
+ * knows the person's real id it says who it means, and the server refuses
+ * the ask if the handle is somebody else's by then (sync.ts tells whoever
+ * asked). Somebody added a moment ago by handle has no real id yet: the
+ * handle is all there is to mean.
  */
 function ask(
   db: ReturnType<typeof getDb>,
@@ -2013,11 +2021,12 @@ function ask(
   if (isExamplePerson(userId) || isExampleCalendar(calendarId)) return;
   db.runSync(
     `INSERT OR REPLACE INTO mutation_queue (mutation_id, calendar_id, method, path, body, queued_at)
-     VALUES (?,?, 'PUT', ?, '{}', ?)`,
+     VALUES (?,?, 'PUT', ?, ?, ?)`,
     [
       askedMutationId(calendarId, person.handle),
       calendarId,
       `/v1/calendars/${calendarId}/invited/${person.handle}`,
+      JSON.stringify(userId.startsWith(LOCAL_PERSON) ? {} : { userId }),
       queuedAt,
     ],
   );
@@ -2182,7 +2191,7 @@ export function replaceCalendarInvites(invites: readonly WaitingCalendarInvite[]
   db.withTransactionSync(() => {
     db.runSync("DELETE FROM pending_invites WHERE calendar_id NOT LIKE '01JC0CAL%'");
     for (const invite of invites) {
-      if (typeof invite.calendarId !== "string" || isExampleCalendar(invite.calendarId)) continue;
+      if (!isAskableCalendarId(invite.calendarId) || isExampleCalendar(invite.calendarId)) continue;
       db.runSync(
         `INSERT OR REPLACE INTO pending_invites
            (calendar_id, calendar_name, calendar_mode, start_date, end_date, event_count,
@@ -2232,6 +2241,9 @@ export function replaceWaitingInvites(invites: readonly WaitingInvite[]): void {
   db.withTransactionSync(() => {
     db.runSync("DELETE FROM event_invites WHERE invite_id LIKE ?", [`${SERVER_INVITE}%`]);
     for (const invite of invites) {
+      // The id comes from whoever made the event, and answering puts it in a
+      // path. One that is not an id is not kept (isAskableCalendarId).
+      if (!isAskableCalendarId(invite.calendarId)) continue;
       db.runSync(
         `INSERT INTO event_invites
            (invite_id, event_id, from_user, from_name, to_user, title, start_utc, end_utc,

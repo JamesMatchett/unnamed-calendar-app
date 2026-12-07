@@ -223,7 +223,11 @@ export async function answerWaitingInvite(calendarId: string, accept: boolean): 
 
   const result = await call<JoinAnswer>({
     method: accept ? "PUT" : "DELETE",
-    path: `/v1/me/invites/${calendarId}`,
+    // Encoded: the id was chosen by whoever made the event, and this is the
+    // one place an id from outside my own calendars goes into a path. The
+    // server refuses to keep an invite to anything that is not an id, and
+    // the phone does not store one, so this is the third of three.
+    path: `/v1/me/invites/${encodeURIComponent(calendarId)}`,
     token,
   });
   if (!result.ok) {
@@ -273,7 +277,8 @@ export async function answerCalendarInvite(calendarId: string, accept: boolean):
 
   const result = await call<JoinAnswer>({
     method: accept ? "PUT" : "DELETE",
-    path: `/v1/me/invites/${calendarId}`,
+    // Encoded, because the id is one somebody else chose (answerWaitingInvite).
+    path: `/v1/me/invites/${encodeURIComponent(calendarId)}`,
     token,
   });
   if (!result.ok) {
