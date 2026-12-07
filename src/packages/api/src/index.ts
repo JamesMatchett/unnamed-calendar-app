@@ -32,6 +32,7 @@ import {
   type NewCalendar,
 } from "./calendars.js";
 import { createEvent, deleteEvent, editEvent, type EventEdit, type NewEvent } from "./events.js";
+import { acceptFriend, askFriend, listFriends, removeFriend } from "./friends.js";
 import {
   acceptInvite,
   approveJoin,
@@ -72,6 +73,7 @@ export { UID_CLAIM, resolveUserId, useClient } from "./identity.js";
 export { accessTo } from "./access.js";
 export { createCalendar, deleteCalendar, editCalendar, listCalendars } from "./calendars.js";
 export { createEvent, deleteEvent, editEvent } from "./events.js";
+export { acceptFriend, areFriends, askFriend, listFriends, removeFriend } from "./friends.js";
 export {
   acceptInvite,
   approveJoin,
@@ -616,6 +618,48 @@ export async function route(
         calendar: result.calendar,
         membership: result.membership,
       });
+    }
+
+    // --- friends (§7.3, decision 54) ------------------------------------------
+    //
+    // Everything here is about the caller and one other person, and is kept in
+    // the two people's own partitions. No calendar is involved, and none of it
+    // lets anybody into one.
+
+    // Ask whoever holds a handle. PUT, because asking twice is one request.
+    case "PUT /v1/me/friend-requests/{handle}": {
+      const who = caller(event);
+      if (!who.ok) return who.result;
+      const handle = event.pathParameters?.["handle"];
+      if (handle === undefined || handle === "") return refused(400, "no handle in the path");
+      const result = await askFriend(env("CALDER_TABLE"), who.userId, handle, iso);
+      if (result.ok) return json(200, { person: result.person });
+      return refused(result.status, result.detail);
+    }
+
+    // My friends, the requests I sent, and the requests waiting for me.
+    case "GET /v1/me/friends": {
+      const who = caller(event);
+      if (!who.ok) return who.result;
+      return json(200, await listFriends(env("CALDER_TABLE"), who.userId));
+    }
+
+    // Say yes to the request somebody sent me, or end whatever there is
+    // between us: a friendship, my request, or theirs.
+    case "PUT /v1/me/friends/{userId}":
+    case "DELETE /v1/me/friends/{userId}": {
+      const who = caller(event);
+      if (!who.ok) return who.result;
+      const userId = event.pathParameters?.["userId"];
+      if (userId === undefined || userId === "") return refused(400, "no user id in the path");
+      if (event.routeKey.startsWith("DELETE")) {
+        // One answer whoever the id is, so it cannot be used to ask about them.
+        await removeFriend(env("CALDER_TABLE"), who.userId, userId as UserId, iso);
+        return json(200, { removed: true });
+      }
+      const result = await acceptFriend(env("CALDER_TABLE"), who.userId, userId as UserId, iso);
+      if (!result.ok) return json(404, { error: "not_found" });
+      return json(200, { friend: result.friend });
     }
 
     // An owner lets in somebody who asked.

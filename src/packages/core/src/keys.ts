@@ -118,6 +118,14 @@ export const SK = {
   pendingInviteForUser: (calendarId: CalendarId) => `PENDINV#${calendarId}`,
   pendingInviteForEmail: (calendarId: CalendarId) => `INV#${calendarId}`,
 
+  /**
+   * One side of a friendship, in the partition of the person whose side it is
+   * (§7.3). Two people are friends while each holds one naming the other.
+   */
+  friend: (otherId: UserId) => `FRIEND#${otherId}`,
+  /** A request waiting in somebody's partition, from the person named. */
+  friendRequest: (fromId: UserId) => `FRIENDREQ#${fromId}`,
+
   festivalSession: (sessionId: FestivalSessionId) => `SESS#${sessionId}`,
 } as const;
 
@@ -133,6 +141,9 @@ export const SK_PREFIX = {
   joinRequest: "JOINREQ#",
   notification: "NOTIF#",
   pendingInviteForUser: "PENDINV#",
+  /** Ends in "#", so it does not also match the requests below. */
+  friend: "FRIEND#",
+  friendRequest: "FRIENDREQ#",
   festivalSession: "SESS#",
   /** Access pattern 6: every answer for one occurrence of one event. */
   rsvpForOccurrence: (eventId: EventId, occ: OccurrenceKey) =>

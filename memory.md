@@ -1,6 +1,6 @@
 # Cal&der — working memory
 
-Last updated: 2026-12-05
+Last updated: 2026-12-06
 
 Carry-over state for future sessions: where the project actually is, the conventions in use,
 and the traps that cost real thought to find. Read [context.md](context.md) first for what the
@@ -254,11 +254,27 @@ This is the one large piece of code between here and a useful test.
       would have the calendar and the event accepted by the old server as an ordinary
       calendar, and the invite refused with a 404 that the phone reads as "nobody has
       that handle". So let the merge deploy before making a build with this in it.
-  - [ ] **Anybody with a handle can be asked, by anybody.** (You) The phone only offers
-        friends, but friendship is not on the server, so the route cannot require it.
-        A stranger can put an invite in your People list showing a title, a time, a
-        place and their name. They get no membership and can read nothing. Narrow it
-        when the friends graph (§7.3) reaches the server.
+  - [ ] **Anybody with a handle can be asked, by anybody.** A stranger can put an
+        invite in your People list showing a title, a time, a place and their name.
+        They get no membership and can read nothing. You chose the rule on 6 December:
+        friends can invite each other, and anybody else only if the person asked has
+        switched on "Let anyone invite me" (off unless they turn it on). A refused
+        invite will say why with no name: "&sam only takes invites from friends."
+        Four changes, each its own PR:
+    - [x] 1. Friendship on the server (decision 54, §7.3): four routes and
+          `friends.ts`. Nothing on the phone uses it yet and nothing reads it.
+          **Not on dev until it merges**: the routes need the API's Terraform applying.
+    - [ ] 2. People on the phone uses the server. Adding by code or `&handle` sends a
+          real request; the `friends` and `directory` tables become a copy replaced
+          from `GET /v1/me/friends` at each sync; accept, ignore and remove are queued
+          writes. Requests that exist only on one phone are sent once, as you chose,
+          and example people never are.
+    - [ ] 3. The setting: `openInvites` on the profile through `putProfile`, and a
+          toggle in the phone's settings.
+    - [ ] 4. `inviteByHandle` refuses with a 403 unless the two are friends
+          (`areFriends`) or the person asked has the setting on. **Do not merge this
+          before a build with 2 is on the phones and friends have been made again on
+          the server**, or every invite from an older build is refused.
   - [ ] **The person who asked never hears a no**, cannot withdraw one person's invite
         without removing the event, and a guest has no way to leave on the phone.
   - [ ] **Builds 1 to 5 draw a one-off calendar in the Calendars list**, as an ordinary
@@ -486,7 +502,8 @@ Features drawn in the app with nothing behind them (hide for the alpha):
 
 - [ ] **People, friends, search, "Your code", Add by code.** Search reads a local table, so
       a real tester's handle finds "Nobody matching"; adding says "Request sent. They will
-      see it".
+      see it". The server can take a friend request since 6 December (decision 54); the
+      phone does not send one yet (T1, change 2 of the four under one-off events).
 - [ ] **The Invite button** flips to "invited" for an invite that went nowhere.
 - [ ] **Date polls** ("ask people"): slots and votes stay on the organiser's phone. The
       time a poll settles on does reach everybody since 6 December (it was never sent
@@ -785,9 +802,12 @@ and `terraform.tfvars`, the repository variables and GitHub Environments.
   account left queued. Not yet run on a device.
 
 - **Friends prototype** — search (handle / name / email), "Add friend" on suggestions, and a
-  Manage friends screen with incoming, outgoing and accepted. Local only: a `directory` table
-  stands in for the discovery API, and only the current user's `friends` rows exist. Shapes
-  follow §7.3 so swapping queries for API calls is contained. Per-friend visibility (§7.4) is
+  Manage friends screen with incoming, outgoing and accepted. Local only on the phone: a
+  `directory` table stands in for the discovery API, and only the current user's `friends`
+  rows exist. Shapes follow §7.3 so swapping queries for API calls is contained. **The
+  server half exists since 6 December** (decision 54, `src/packages/api/src/friends.ts`):
+  ask by `&handle`, list, accept by user id, and one delete that unfriends, cancels or
+  ignores. The phone is not wired to it yet. Per-friend visibility (§7.4) is
   deliberately **absent** — inert until free/busy exists, and a dead toggle would pollute any
   judgement of whether the screen works.
 

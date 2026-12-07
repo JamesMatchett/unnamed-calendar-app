@@ -21,7 +21,7 @@ import { INDEX, TABLE, freshTable } from "./table.mjs";
 import * as W from "./world.mjs";
 
 /**
- * The eighteen access patterns of Architecture.md §4.4, executed.
+ * The access patterns of Architecture.md §4.4, executed.
  *
  * §4.2 calls the base table's key schema a one-way door: PK and SK cannot be
  * changed on a live table, so getting it wrong means a new table and a full
@@ -355,6 +355,61 @@ test("18. one-off events I have been asked to, under my own user", async () => {
     ExpressionAttributeValues: { ":c": calendarPk(W.HOME), ":p": SK_PREFIX.pendingInviteForUser },
   });
   assert.equal(inCalendar.Items.length, 0);
+});
+
+// --- 19, 20, 21 ---------------------------------------------------------------
+
+test("19. my friends and the requests I have sent, under my own user", async () => {
+  const result = await query({
+    KeyConditionExpression: "PK = :u AND begins_with(SK, :p)",
+    ExpressionAttributeValues: { ":u": userPk(W.JAMES), ":p": SK_PREFIX.friend },
+  });
+  // Both sides of James's, and which is a friend is pattern 21's to say.
+  assert.deepEqual(keys(result).sort(), [SK.friend(W.LUKE), SK.friend(W.PRIYA)].sort());
+
+  // The prefix ends in "#". Without it, a person's sides would come back
+  // with the requests waiting for them mixed in (pattern 20), and Priya has
+  // two of those and no side at all.
+  const priya = await query({
+    KeyConditionExpression: "PK = :u AND begins_with(SK, :p)",
+    ExpressionAttributeValues: { ":u": userPk(W.PRIYA), ":p": SK_PREFIX.friend },
+  });
+  assert.equal(priya.Items.length, 0);
+});
+
+test("20. friend requests waiting for me, the ignored ones told apart", async () => {
+  const result = await query({
+    KeyConditionExpression: "PK = :u AND begins_with(SK, :p)",
+    ExpressionAttributeValues: { ":u": userPk(W.PRIYA), ":p": SK_PREFIX.friendRequest },
+  });
+  assert.deepEqual(keys(result).sort(), [SK.friendRequest(W.JAMES), SK.friendRequest(W.LUKE)].sort());
+  // Ignored is an attribute on the item, read off what the query returned.
+  assert.deepEqual(
+    result.Items.filter((item) => item.ignoredAt === undefined).map((item) => item.SK),
+    [SK.friendRequest(W.JAMES)],
+  );
+});
+
+test("21. are these two people friends: each one's side for the other", async () => {
+  const sideOf = async (owner, other) =>
+    (
+      await db.send(
+        new GetCommand({
+          TableName: TABLE,
+          Key: { PK: userPk(owner), SK: SK.friend(other) },
+          ConsistentRead: true,
+        }),
+      )
+    ).Item;
+
+  // Two GetItems, in two partitions, and both must find something.
+  assert.ok(await sideOf(W.JAMES, W.LUKE));
+  assert.ok(await sideOf(W.LUKE, W.JAMES));
+  // James has asked Priya: one side, and so not friends. Reading his side
+  // alone would say otherwise, which is why the pattern is both.
+  assert.ok(await sideOf(W.JAMES, W.PRIYA));
+  assert.equal(await sideOf(W.PRIYA, W.JAMES), undefined);
+  // The rules built on this are proved in `friends.test.mjs`.
 });
 
 // --- the index only returns what it projects ---------------------------------
