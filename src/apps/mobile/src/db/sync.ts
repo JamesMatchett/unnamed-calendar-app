@@ -21,6 +21,7 @@ import {
   type ServerFriends,
   type WaitingInvite,
   adoptAsked,
+  adoptOpenInvites,
   adoptInvited,
   forgetAsked,
   forgetFriendAsk,
@@ -29,6 +30,7 @@ import {
   replaceFriends,
   replaceWaitingInvites,
   setEventPhotoRef,
+  setOpenInvites,
   setIdentity,
   updateCalendar,
   updateProfile,
@@ -423,6 +425,7 @@ const PROFILE_PATH = "/v1/me/profile";
 interface ProfileBody {
   displayName?: string;
   handle?: string;
+  openInvites?: boolean;
 }
 
 /** What the server hands back for a write: the item as it now stands. */
@@ -433,6 +436,8 @@ interface Acknowledged {
   rsvp?: RsvpItem;
   /** Who a handle turned out to be, when somebody was asked to a one-off event. */
   invited?: { userId: string; handle: string; displayName: string };
+  /** The account's profile, after a write to it. Only the setting is read from it. */
+  profile?: { openInvites?: boolean };
   /** Who a handle turned out to be, when somebody was asked to be friends. */
   person?: { userId: string; handle: string; displayName: string; state: "requested" | "friends" };
 }
@@ -574,6 +579,12 @@ async function push(
       });
       // After the transaction: moving a person to their real id runs its own.
       if (result.value.invited !== undefined) adoptInvited(result.value.invited);
+      // Who may invite me is what the account now says, not what was sent. A
+      // server from before the setting takes the write and keeps nothing, and
+      // the switch must not go on saying yes.
+      if (row.path === PROFILE_PATH && result.value.profile !== undefined) {
+        adoptOpenInvites(result.value.profile.openInvites);
+      }
       if (person !== undefined) {
         const meant = adoptAsked(person);
         if (meant !== null) {
@@ -613,6 +624,15 @@ async function push(
         // not outrank the server's or the pull would refuse to overwrite it.
         settle(db, row);
       });
+      // A profile write that carried who may invite me, and was refused whole
+      // for something else in it. The switch shows what was asked for, which
+      // the account does not hold, and turning it OFF is the case that
+      // matters: it would say strangers cannot invite me while they can. So
+      // the account is asked. No answer leaves it until Settings next opens.
+      if (row.path === PROFILE_PATH && (body as ProfileBody | null)?.openInvites !== undefined) {
+        const held = await profile(token);
+        if (held.ok) adoptOpenInvites(held.value.profile.openInvites);
+      }
       // Somebody asked to a one-off event whom the server would not ask. A
       // 404 is nobody holding that handle, which nothing on screen would say:
       // they would sit under "Invited" for ever, never answering. So they
@@ -712,6 +732,8 @@ async function handleRefused(
   const mine = knownIdentity();
   if (theirs !== null && mine !== null) setIdentity(mine.displayName, theirs, "server");
   if (sent.displayName !== undefined) updateProfile({ displayName: sent.displayName });
+  // Refused only for travelling with the handle, like the name.
+  if (sent.openInvites !== undefined) setOpenInvites(sent.openInvites);
   // shortcut: with no handle on the account the phone keeps the refused one
   // until they pick another; send them back to the Identity step if this is
   // ever more than an offline first run losing a race.

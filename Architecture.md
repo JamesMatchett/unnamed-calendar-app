@@ -691,6 +691,8 @@ plus-ones of decision 22: nobody is added to the event by being given a ticket.
 
 ```
 displayName, avatarUrl, tz, locale
+handle                                       # the &handle, §3.2
+openInvites                                  # "Let anyone invite me": true or absent, §7.3
 homeTab: 'agenda' | 'calendars'              # user-selectable, defaults to 'agenda'
 lastReadNotifAt                              # drives the inbox badge, §7.3
 ```
@@ -1874,6 +1876,52 @@ them, and saying outright that somebody has no account would be a guess.
 - **Who may be asked to a one-off event is unchanged.** The sheet still offers people
   whose answer to a friend request is awaited, as well as friends.
 
+**The setting, December 2026 (decision 56).** `openInvites` on the `PROFILE` item,
+through `PUT /v1/me/profile`, and a switch in the phone's Settings called "Let anyone
+invite me".
+
+This is the second half of the rule the owner chose (decision 54): friends can invite
+each other, and anybody else only if the person asked has turned this on. **Nothing
+reads it yet.** `inviteByHandle` is unchanged, so until the rule lands anybody can still
+invite anybody, whatever the switch says. The switch's wording is written to be true on
+both sides of that: "Soon only your friends will be able to invite you to an event. Turn
+this on to keep taking invites from anybody who knows your handle." It should lose its
+"soon" in the change that applies the rule.
+
+*Off unless turned on.* Absent is off, and only exactly `true` reads as on, on the
+server and on the phone. The server takes it only as `true` or `false`: anything else
+is a 400 and the whole write is refused, so a setting that widens who can reach somebody
+is never turned on by a client's mistake.
+
+*A field left out is left alone*, as for the name and the handle. A rename never moves
+it.
+
+*It is the person's own and nobody else's to read.* It is on `ProfileView`, which only
+`GET` and `PUT /v1/me/profile` answer with, and those are always the caller's own. It is
+not on `Person`, which is everything a handle gives away. The rule to come will give it
+away in one place, on purpose: a refused invite says "&sam only takes invites from
+friends", which the owner chose.
+
+*On the phone it is a copy.* The switch is drawn from `meta`, and a change is queued in
+the profile write, merged with whatever name or handle is already waiting. The account's
+answer replaces the copy at sign-in, whenever Settings opens (it can be changed from
+another phone), and after every profile write, from what the server says it now holds
+and not from what was sent. Three cases needed thought:
+
+- A change made here and not yet sent outranks the account's answer.
+- A profile write refused for its handle (409) is sent again without the handle, and
+  the setting goes with the name.
+- A write refused whole for something else leaves the switch showing what was asked for.
+  Turning it OFF is the case that matters, because the switch would say strangers cannot
+  invite me while they can. So the account is asked what it holds.
+
+A different account signing in on the same phone starts with it off, until its own
+account answers.
+
+*Left out:* nothing about the setting is in a feed or pushed. A phone that has Settings
+closed learns of a change made elsewhere at its next sign-in or its next visit to
+Settings, which is enough for a switch that is only drawn there.
+
 ### 7.4 Personal availability and visibility (v2)
 
 This is the feature the graph exists for, and it introduces something the app does not
@@ -2346,6 +2394,7 @@ assumption, and an amendment from a mistake.
 | 53 | Anybody in a one-off event may ask others to it, not only whoever made it, and a guest may leave. The owner asked for it: "anyone can invite any user to that event". The person asked still says yes themself and comes in as a member through `admit`. An invite counts only while its asker is still in the event, so a guest's invites go when they leave or are removed. Asking back somebody who was removed stays with the maker, because accepting skips approval and a guest could otherwise undo a removal. An invite that no longer counts is replaced by a new asking | §7.1 |
 | 54 | Friendship is kept on the server, one `FRIEND#` item per side in each person's own partition, written only by that person, and two people are friends only while each holds one naming the other. There is no status for the other person to turn over, because that needed two writes with no transaction between them. A request is asked by `&handle` and accepted by user id; asking somebody who has already asked you accepts. An ignored request is never shown as refused and cannot be asked again, and only a friend's profile is read: anybody else is shown as the handle and name they had when the side was written. The owner chose (6 December 2026) that friends may invite each other to a one-off event and anybody else only if the person asked has switched on "Let anyone invite me"; that rule and the setting are separate changes, and until they land decision 50's "anybody with a handle" still holds. | §7.3, §4.2, §4.4 |
 | 55 | The phone's friends are a copy of the server's answer, replaced whole at each sync, and adding, accepting, ignoring and removing are queued writes. Somebody added is asked by handle and held under a made-up id until the server names them. A request taken back before it left is taken off the queue and no removal is sent, because the server reads a removal from somebody who holds no side as ignoring the other person's request; one that may have arrived stays queued and is taken back by id when its answer comes. An answer naming a different person from the one the phone meant (a handle that changed hands) is taken back and never merges the two. The list is not applied while a friend write is queued, a 404 that is not the API's own keeps the write, friend writes wait for the profile write, and the requests that lived on one phone are sent once (the owner's choice, 6 December 2026). The example people are never sent | §7.3 |
+| 56 | "Let anyone invite me" is `openInvites` on the profile, off unless turned on, set through `PUT /v1/me/profile` and taken only as `true` or `false`. It is the person's own to read: it is on the view of one's own profile and on nothing shown to anybody else. The phone keeps a copy to draw its switch from and takes the account's answer at sign-in, when Settings opens and after each profile write. Nothing reads it yet: the rule that does (friends, or this on) is its own change, and until then the switch's wording says "soon" | §7.3, §4.3 |
 
 ---
 

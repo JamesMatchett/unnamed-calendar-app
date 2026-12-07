@@ -276,10 +276,13 @@ This is the one large piece of code between here and a useful test.
           timed-out attempt left the request standing), both fixed. **Needs change 1
           on dev first.** A build made
           before it is keeps friend requests queued and says so with the sync banner.
-    - [ ] 3. The setting: `openInvites` on the profile through `putProfile`, and a
-          toggle in the phone's settings.
+    - [x] 3. The setting (decision 56, 7 December): `openInvites` on the profile
+          through `putProfile`, and "Let anyone invite me" in the phone's Settings.
+          Off unless turned on. **Nothing reads it yet**, so the switch says "Soon
+          only your friends will be able to invite you". **Not seen on a device.**
     - [ ] 4. `inviteByHandle` refuses with a 403 unless the two are friends
-          (`areFriends`) or the person asked has the setting on. **Do not merge this
+          (`areFriends`) or the person asked has the setting on. Take "soon" out of
+          the switch's wording in Settings in the same change. **Do not merge this
           before a build with 2 is on the phones and friends have been made again on
           the server**, or every invite from an older build is refused.
   - [ ] **The person who asked never hears a no**, cannot withdraw one person's invite

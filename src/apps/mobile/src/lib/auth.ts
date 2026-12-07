@@ -3,7 +3,7 @@ import * as WebBrowser from "expo-web-browser";
 import { Platform } from "react-native";
 
 import { LOCAL_ONLY } from "@/config";
-import { adoptServerIdentity, setIdentity } from "@/db/repo";
+import { adoptOpenInvites, adoptServerIdentity, setIdentity } from "@/db/repo";
 import { apiConfig, me, profile as heldProfile, type ApiConfig } from "@/lib/api";
 import { clearSession, isFresh, loadSession, saveSession } from "@/lib/session";
 
@@ -234,6 +234,8 @@ export async function signIn(provider: Provider): Promise<Account | null> {
   if (userId !== null) {
     const held = await heldProfile(tokens.idToken);
     if (held.ok) {
+      // Who may invite them is the account's to say, on every phone it is on.
+      adoptOpenInvites(held.value.profile.openInvites);
       const { displayName, handle } = held.value.profile;
       if (handle !== null && displayName !== null && displayName.trim() !== "") {
         chosen = { displayName, handle };

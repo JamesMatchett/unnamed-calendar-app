@@ -167,6 +167,8 @@ export interface Profile {
   /** Null until they have chosen one, which is what tells onboarding to ask. */
   handle: string | null;
   createdAt: string | null;
+  /** "Let anyone invite me" (decision 56). Absent from a server that predates it, which is off. */
+  openInvites?: boolean;
 }
 
 /**

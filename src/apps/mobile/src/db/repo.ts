@@ -3931,6 +3931,9 @@ export function adoptServerIdentity(userId: string): void {
     // A name or handle still waiting to be sent was the previous account's
     // answer, and must not go out under this one's token.
     db.runSync("DELETE FROM mutation_queue WHERE mutation_id = ?", ["profile"]);
+    // Nor may the last account's choice of who may invite them be drawn as
+    // this one's. Off, which is the default, until the account says.
+    db.runSync("DELETE FROM meta WHERE key = 'pref:open_invites'");
     rekeyUser(db, previous, userId);
     setCurrentUserId(userId);
   }
@@ -4054,7 +4057,7 @@ export type IdentityOrigin = "chosen" | "confirmed" | "server";
  */
 function queueProfilePut(
   db: ReturnType<typeof getDb>,
-  changes: { displayName?: string; handle?: string },
+  changes: { displayName?: string; handle?: string; openInvites?: boolean },
 ): void {
   const waiting = db.getFirstSync<{ body: string }>(
     "SELECT body FROM mutation_queue WHERE mutation_id = ?",
@@ -4066,6 +4069,47 @@ function queueProfilePut(
      VALUES (?, '', 'PUT', '/v1/me/profile', ?, ?)`,
     ["profile", JSON.stringify(body), new Date().toISOString()],
   );
+}
+
+// --- who may invite me (§7.3, decision 56) -----------------------------------
+
+/**
+ * "Let anyone invite me". The account holds the answer; this is the phone's
+ * copy of it, so the switch can be drawn without asking. Off unless it was
+ * turned on.
+ */
+export const openInvites = (): boolean => getBoolPref("open_invites", false);
+
+/** Turn it on or off here, and tell the account through the queue. */
+export function setOpenInvites(value: boolean): void {
+  const db = getDb();
+  db.withTransactionSync(() => {
+    db.runSync("INSERT OR REPLACE INTO meta (key, value) VALUES ('pref:open_invites', ?)", [
+      value ? "1" : "0",
+    ]);
+    queueProfilePut(db, { openInvites: value });
+  });
+  notifyChanged();
+}
+
+/**
+ * What the account says the setting is.
+ *
+ * Taken, unless a change made here is still waiting to be sent: that is this
+ * person's newer answer, as for a name (setIdentity). Anything that is not
+ * exactly true is off, which is what a server from before the setting says.
+ */
+export function adoptOpenInvites(value: unknown): void {
+  const db = getDb();
+  const waiting = db.getFirstSync<{ body: string }>(
+    "SELECT body FROM mutation_queue WHERE mutation_id = ?",
+    ["profile"],
+  );
+  if (waiting && (JSON.parse(waiting.body) as { openInvites?: boolean }).openInvites !== undefined) return;
+  db.runSync("INSERT OR REPLACE INTO meta (key, value) VALUES ('pref:open_invites', ?)", [
+    value === true ? "1" : "0",
+  ]);
+  notifyChanged();
 }
 
 /**
