@@ -779,6 +779,19 @@ and `terraform.tfvars`, the repository variables and GitHub Environments.
 
 ### Done since
 
+- **The bell counts what is unread** (7 December, decision 61, which changes the bell's
+  half of decision 33). From the owner's notes on build 7: the bell should show how many
+  notifications are waiting to be read. It counted only the items that needed an answer;
+  it now counts everything in Activity not yet read, and opening Activity reads it all as
+  before. One line in `badgeCounts()` and the spoken label. The People badge is as it was.
+  **This does not put a number on a real phone yet.** The server writes no Activity items
+  (§7.5, build order step 7, is not built), so a signed-in phone's Activity is empty and
+  there is nothing to count; only the example data and a suggestion resolved on the phone
+  make rows. The bell having something to count is the inbox, and that is the piece of
+  work this note was really asking for. The owner was asked what should count as a
+  notification and had not answered when this was written. Seen on a signed-out iPhone
+  17 simulator with the example data and all six Activity items unread: the bell shows 6
+  where it showed 3, and no number once Activity has been opened. Not seen: a real phone.
 - **Event invites and calendar invites are apart on People** (7 December, decision 60).
   From the owner's notes on build 7. The one "Waiting for you" list is now two sections,
   "Event invites" and then "Calendar invites", each drawn only when it has something in
@@ -875,8 +888,9 @@ and `terraform.tfvars`, the repository variables and GitHub Environments.
 - **Inbox and People** — two header affordances on tab roots: left is **People**, a
   destination (derived connections + pending calendar invites); right is **Activity**, a feed
   (events, suggestions, cancellations). The split lives in `@calder/core`
-  (`surfaceFor`, `isActionable`) so the surfaces cannot disagree. **Badges count only what is
-  waiting on you**, never unread news.
+  (`surfaceFor`, `isActionable`) so the surfaces cannot disagree. **The People badge counts only what
+  is waiting on you.** The bell counted the same way until decision 61 (7 December), and
+  now counts everything unread in Activity.
 - **Landscape day view** — rotating the phone on a day screen swaps the list for an hour
   grid with side-by-side overlaps, a now-line, and an untimed strip for `date`/`tbc` events.
   Rotation is unlocked *only* on that screen; the app is portrait-locked everywhere else, so

@@ -243,7 +243,7 @@ export function ActivityButton() {
       accessibilityRole="button"
       accessibilityLabel={
         counts.activity > 0
-          ? `Activity, ${counts.activity} needing a response`
+          ? `Activity, ${counts.activity} unread`
           : "Activity"
       }
       style={{ paddingHorizontal: space.lg }}

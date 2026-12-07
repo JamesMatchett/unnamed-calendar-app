@@ -28,7 +28,6 @@ import {
   cleanExtraTickets,
   normaliseHandle,
   classifyPresence,
-  isActionable,
   isAskableCalendarId,
   isDeviceOnlyCover,
   isMintedId,
@@ -576,8 +575,18 @@ export function listPendingInvites(): PendingInviteRow[] {
 }
 
 /**
- * Badges count only what is WAITING ON YOU, not everything unread. A badge that
- * counts ambient news teaches people to ignore it.
+ * The two numbers in the bar, and they are counted differently (decisions 33
+ * and 61).
+ *
+ * People counts what is WAITING ON YOU: invites and friend requests, which
+ * stay counted until they are answered.
+ *
+ * The bell counts everything in Activity that has not been read yet, news
+ * included. It used to count only the items that needed an answer, on the
+ * reasoning that a badge counting ambient news teaches people to ignore it.
+ * In testing that read as a bell with something behind it and no number on
+ * it. Opening Activity reads everything there, so the number is always "what
+ * is new since you last looked" and never grows without limit.
  */
 export function badgeCounts(): { people: number; activity: number } {
   const unread = getDb().getAllSync<NotificationRow>(
@@ -587,7 +596,7 @@ export function badgeCounts(): { people: number; activity: number } {
 
   let activity = 0;
   for (const n of unread) {
-    if (surfaceFor(n.kind) === "activity" && isActionable(n.kind)) activity += 1;
+    if (surfaceFor(n.kind) === "activity") activity += 1;
   }
 
   const friendRequests =
