@@ -1613,8 +1613,8 @@ wasted.
 
 **As built on the server, December 2026 (decision 54).** `src/packages/api/src/friends.ts`.
 Asking, answering and removing are on the server. Search, suggestions and the `grants`
-attribute are not: the phone still keeps its own lists, and moves to these routes in the
-next change. Nothing reads a friendship yet.
+attribute are not. The phone uses these routes since decision 55, below. Nothing on the
+server reads a friendship yet.
 
 *Why now.* A one-off event lets anybody with a handle be asked by anybody (decision 50),
 because the server could not tell a friend from a stranger. The owner was asked on
@@ -1720,8 +1720,6 @@ Three things follow from those orders and are meant:
 
 *Left out of this slice, on purpose:*
 
-- **The phone does not use any of it yet.** People, search and "Your code" still read
-  and write the phone's own tables.
 - **Nothing limits who may be asked to a one-off event yet.** `inviteByHandle` is
   unchanged.
 - **No blocking.** Ignoring stops one account asking twice. It does not stop a second
@@ -1741,6 +1739,92 @@ Three things follow from those orders and are meant:
 - **Any rule that depends on friendship must ask `areFriends`**, not read one side.
 - **A user id is a ULID, so it gives away roughly when an account was made.** This was
   already true of the invite route and of every member list.
+
+**On the phone, December 2026 (decision 55).** The friends section of
+`src/apps/mobile/src/db/repo.ts`, and `sync.ts`.
+
+The phone's `friends` and `directory` tables are now its copy of the server's answer.
+People draws from the copy, as every screen draws from SQLite (§5.6). A change is drawn
+at once and queued like any other write:
+
+| What the person does | What is queued |
+|---|---|
+| Adds somebody, from a code or a handle typed into People | `PUT /v1/me/friend-requests/{handle}` |
+| Accepts | `PUT /v1/me/friends/{userId}` |
+| Ignores, cancels a request, or unfriends | `DELETE /v1/me/friends/{userId}` |
+
+After the push, every sync asks for `GET /v1/me/friends` and replaces the copy with it
+(`replaceFriends`), the way waiting invites are replaced (decision 50). A request from
+somebody, or their yes to mine, is in no calendar's feed, so this is the only way the
+phone hears of either. Requests waiting for an answer count on the People badge, which
+is all the notice anybody gets.
+
+*Somebody just added is known only by a handle.* Until the server answers, they are
+written down under an id made from the handle (`local:{handle}`). The answer to the
+request says who holds it, and every row is moved to the real id and takes the server's
+name (`adoptAsked`, which is decision 50's `adoptInvited` and one more step). If the
+app was closed before the answer arrived, the list moves them instead.
+
+*A request taken back before it left is taken off the queue, and nothing is sent.* Not
+a removal as well, which looks harmless and is not: to the server, a removal from
+somebody who holds no side is an answer to the OTHER person's request, and would ignore,
+for good, a request this phone had not yet been shown. One taken back while it was on
+its way has arrived all the same. Its answer comes back to find its row gone, and the
+removal is queued then, when there is an id to remove by and a side of mine for it to
+remove.
+
+*The server's list waits for my own writes.* It is not applied while a friend write is
+still queued: the answer was made without that write and would undo what the screen
+already shows. The next sync sends the write first.
+
+*Friend writes keep their order*, like every other write. An accept that failed for now
+must not be overtaken by the removal queued behind it, or it would arrive second and
+undo the removal.
+
+*A 404 is believed only when it is the API's own.* The API's 404 carries `not_found`
+and nothing else. One from in front of the API, or from an API too old to know the
+route, means this build is ahead of the server: the write is kept, the drain carries on
+past it, and the attempt is counted as failed so that the retry is spaced out. Without
+this, a build that reached a phone before its routes reached the server would drop
+every friend request and tell the person that nobody has that handle.
+
+*Nobody has that handle.* The row goes and the person is told, in the words used for an
+invite. Any other refusal is dropped without a word and the list puts the screen right.
+
+*The requests that lived on one phone are sent once.* The owner chose this on 6 December.
+Before the first push of a build that has this, every outgoing request on the phone is
+queued, and a mark in `meta` (`friends_on_server`) stops it happening twice. Only
+outgoing requests: nobody real was ever drawn as a friend or as having asked. When both
+people had added each other, the second request to arrive completes the first.
+
+*The example people are never sent and never replaced.* They exist on one phone, and a
+handle of theirs might be a real person's.
+
+*`directory` allows a handle once, and the server's answer wins it* from anybody but
+the person holding the phone. A request I sent is listed with the handle its person had
+when I asked, which can be one that has since become mine, and that person is left out
+of the copy sooner than take my own row. Friends are written last, so of two people
+listed with one handle the one whose handle was read today keeps it.
+
+*Search still reads the phone.* It finds people the phone has met. Anybody else is
+reached by typing their handle, which People offers to add when what was typed is a
+handle. Adding sends the request, and that is the lookup: there is no route that says
+who a handle belongs to without asking them.
+
+*Left out of this slice, on purpose:*
+
+- **`grants` stays on the phone** and survives a refresh. It governs nothing until §7.4.
+- **An example person hides a real one with the same handle.** With the examples
+  loaded, adding `&luke` finds the example Luke and sends nothing. Once the real one is
+  in the server's list, theirs is the row that is kept.
+- **Somebody with no handle is not drawn.** `directory` has no room for them.
+- **The queue does not know whose it is.** A friend write queued under one account and
+  sent after another signs in goes out as the second, as every queued write does.
+- **A refusal other than "nobody has that handle" says nothing.** The row leaves at the
+  next refresh. The only ones the server gives are for asking yourself and for having no
+  handle, and the phone lets neither be tried.
+- **Who may be asked to a one-off event is unchanged.** The sheet still offers people
+  whose answer to a friend request is awaited, as well as friends.
 
 ### 7.4 Personal availability and visibility (v2)
 
@@ -2213,6 +2297,7 @@ assumption, and an amendment from a mistake.
 | 52 | A one-off event is DRAWN in each guest's own plans and still KEPT in its own hidden calendar (decision 50). An invite not yet answered is drawn there as well, and answering it Going or Maybe is what accepts it. The owner asked for it to "live in each person's 'my own plans' calendar"; a copy per person would have to be kept in step, and sharing an own-plans calendar would let guests read each other's diaries (decision 48), so each phone lists the one shared event among its owner's plans and nothing is copied. An invited person is in only once they answer. Later slices, agreed in outline and not built: any guest may invite, and the event may be moved to a shared calendar, where guests who are not members keep it in their own plans. | §7.1 |
 | 53 | Anybody in a one-off event may ask others to it, not only whoever made it, and a guest may leave. The owner asked for it: "anyone can invite any user to that event". The person asked still says yes themself and comes in as a member through `admit`. An invite counts only while its asker is still in the event, so a guest's invites go when they leave or are removed. Asking back somebody who was removed stays with the maker, because accepting skips approval and a guest could otherwise undo a removal. An invite that no longer counts is replaced by a new asking | §7.1 |
 | 54 | Friendship is kept on the server, one `FRIEND#` item per side in each person's own partition, written only by that person, and two people are friends only while each holds one naming the other. There is no status for the other person to turn over, because that needed two writes with no transaction between them. A request is asked by `&handle` and accepted by user id; asking somebody who has already asked you accepts. An ignored request is never shown as refused and cannot be asked again, and only a friend's profile is read: anybody else is shown as the handle and name they had when the side was written. The owner chose (6 December 2026) that friends may invite each other to a one-off event and anybody else only if the person asked has switched on "Let anyone invite me"; that rule and the setting are separate changes, and until they land decision 50's "anybody with a handle" still holds. | §7.3, §4.2, §4.4 |
+| 55 | The phone's friends are a copy of the server's answer, replaced whole at each sync, and adding, accepting, ignoring and removing are queued writes. Somebody added is asked by handle and held under a made-up id until the server names them. A request taken back before it left is taken off the queue and no removal is sent, because the server reads a removal from somebody who holds no side as ignoring the other person's request. The list is not applied while a friend write is queued, a 404 that is not the API's own keeps the write, and the requests that lived on one phone are sent once (the owner's choice, 6 December 2026). The example people are never sent | §7.3 |
 
 ---
 

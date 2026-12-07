@@ -1,6 +1,6 @@
 # Cal&der — working memory
 
-Last updated: 2026-12-06
+Last updated: 2026-12-07
 
 Carry-over state for future sessions: where the project actually is, the conventions in use,
 and the traps that cost real thought to find. Read [context.md](context.md) first for what the
@@ -264,11 +264,15 @@ This is the one large piece of code between here and a useful test.
     - [x] 1. Friendship on the server (decision 54, §7.3): four routes and
           `friends.ts`. Nothing on the phone uses it yet and nothing reads it.
           **Not on dev until it merges**: the routes need the API's Terraform applying.
-    - [ ] 2. People on the phone uses the server. Adding by code or `&handle` sends a
-          real request; the `friends` and `directory` tables become a copy replaced
-          from `GET /v1/me/friends` at each sync; accept, ignore and remove are queued
-          writes. Requests that exist only on one phone are sent once, as you chose,
-          and example people never are.
+    - [x] 2. People on the phone uses the server (decision 55, 7 December). Adding
+          by code or `&handle` sends a real request; the `friends` and `directory`
+          tables are a copy replaced from `GET /v1/me/friends` at each sync; accept,
+          ignore and remove are queued writes. Requests that exist only on one phone
+          are sent once, as you chose, and example people never are. **Not seen on a
+          device**: the simulator was in use by other sessions, so the screens are
+          typechecked and the data half was run off the phone, against the real API
+          code, in a throwaway harness. **Needs change 1 on dev first.** A build made
+          before it is keeps friend requests queued and says so with the sync banner.
     - [ ] 3. The setting: `openInvites` on the profile through `putProfile`, and a
           toggle in the phone's settings.
     - [ ] 4. `inviteByHandle` refuses with a 403 unless the two are friends
@@ -500,10 +504,11 @@ False statements on screen:
 
 Features drawn in the app with nothing behind them (hide for the alpha):
 
-- [ ] **People, friends, search, "Your code", Add by code.** Search reads a local table, so
-      a real tester's handle finds "Nobody matching"; adding says "Request sent. They will
-      see it". The server can take a friend request since 6 December (decision 54); the
-      phone does not send one yet (T1, change 2 of the four under one-off events).
+- [ ] **People, friends, search, "Your code", Add by code.** Adding somebody sends a real
+      friend request since 7 December (decision 55), and the lists are the server's.
+      Search still reads the phone, so a tester's handle is found only by typing it whole,
+      which offers "Add &handle". Still nothing behind them: suggestions beyond the
+      example people, and what each friend can see (§7.4).
 - [ ] **The Invite button** flips to "invited" for an invite that went nowhere.
 - [ ] **Date polls** ("ask people"): slots and votes stay on the organiser's phone. The
       time a poll settles on does reach everybody since 6 December (it was never sent
@@ -802,12 +807,12 @@ and `terraform.tfvars`, the repository variables and GitHub Environments.
   account left queued. Not yet run on a device.
 
 - **Friends prototype** — search (handle / name / email), "Add friend" on suggestions, and a
-  Manage friends screen with incoming, outgoing and accepted. Local only on the phone: a
-  `directory` table stands in for the discovery API, and only the current user's `friends`
-  rows exist. Shapes follow §7.3 so swapping queries for API calls is contained. **The
-  server half exists since 6 December** (decision 54, `src/packages/api/src/friends.ts`):
-  ask by `&handle`, list, accept by user id, and one delete that unfriends, cancels or
-  ignores. The phone is not wired to it yet. Per-friend visibility (§7.4) is
+  Manage friends screen with incoming, outgoing and accepted. **On the server since
+  6 December** (decision 54, `src/packages/api/src/friends.ts`): ask by `&handle`, list,
+  accept by user id, and one delete that unfriends, cancels or ignores. **The phone uses
+  it since 7 December** (decision 55): its `friends` and `directory` tables are a copy
+  of the server's lists, and its changes are queued writes. Search and suggestions still
+  read the phone. Per-friend visibility (§7.4) is
   deliberately **absent** — inert until free/busy exists, and a dead toggle would pollute any
   judgement of whether the screen works.
 
