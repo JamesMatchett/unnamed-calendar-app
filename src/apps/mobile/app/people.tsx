@@ -70,6 +70,14 @@ export default function PeopleScreen() {
     typed !== normaliseHandle(profile.handle) &&
     !results.some((p) => p.handle === typed);
 
+  // A nudge to bring somebody in, under a search that found few people or
+  // nobody. Only once enough has been typed to be a name, or it would sit
+  // under the first keystroke. Asked as a question, because search reads this
+  // phone: finding nobody means this phone has not met them, not that they
+  // have no account, and there is no asking the server who has one (§7.3).
+  const mightNotBeHere =
+    typed.length >= NAME_MIN && /\p{L}/u.test(typed) && results.length <= FEW_RESULTS;
+
   // Opening the surface is the acknowledgement. Invites are unaffected: they
   // stay live until answered, which is the whole reason they are not news.
   useEffect(() => {
@@ -308,16 +316,8 @@ export default function PeopleScreen() {
 
           {searching ? (
             results.length === 0 ? (
-              <Card style={{ gap: space.sm }}>
+              <Card>
                 <Muted>Nobody you've met matches "{query.trim()}".</Muted>
-                <Pressable
-                  onPress={invite}
-                  accessibilityRole="button"
-                >
-                  <Text style={{ ...type.label, color: t.color.accent }}>
-                    Invite them to Cal&der
-                  </Text>
-                </Pressable>
               </Card>
             ) : (
               <Card style={{ gap: space.lg }}>
@@ -349,6 +349,20 @@ export default function PeopleScreen() {
                 ))}
               </Card>
             )
+          ) : null}
+
+          {mightNotBeHere ? (
+            <Pressable
+              onPress={invite}
+              accessibilityRole="button"
+              hitSlop={8}
+              style={{ paddingHorizontal: space.xs }}
+            >
+              <Text style={{ ...type.caption, color: t.color.textMuted }}>
+                Not on Cal&der yet?{" "}
+                <Text style={{ color: t.color.accent }}>Invite them to join</Text>
+              </Text>
+            </Pressable>
           ) : null}
         </View>
 
@@ -503,6 +517,11 @@ export default function PeopleScreen() {
     </>
   );
 }
+
+/** The fewest characters that are taken to be a name somebody is looking for. */
+const NAME_MIN = 3;
+/** How few results still leave room for "perhaps they are not here". */
+const FEW_RESULTS = 2;
 
 /** What this friend can see of you, in three words (§7.4). */
 const grantLabel = (g: FriendGrants | null): string =>

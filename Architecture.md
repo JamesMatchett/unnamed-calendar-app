@@ -1836,6 +1836,12 @@ reached by typing their handle, which People offers to add when what was typed i
 handle. Adding sends the request, and that is the lookup: there is no route that says
 who a handle belongs to without asking them.
 
+*A search that finds few people offers the invite link.* Under a search of three
+characters or more that found two people or fewer, People asks "Not on Cal&der yet?
+Invite them to join", small and muted, and the tap shares the person's own link. It is
+a question because the phone cannot know: finding nobody means this phone has not met
+them, and saying outright that somebody has no account would be a guess.
+
 *Left out of this slice, on purpose:*
 
 - **`grants` stays on the phone** and survives a refresh while the person stays a
