@@ -2009,6 +2009,11 @@ const askedMutationId = (calendarId: string, handle: string): string =>
  * limit, or made offline. One that says "not removed, as far as I knew" is
  * refused if they are removed by the time it arrives, and asking again,
  * knowing, is the owner's to do.
+ *
+ * Somebody added a moment ago by handle says so too, though there is no id
+ * to say they are meant by: this phone has never known them as in the
+ * calendar, so it has never known them as removed from it. That is the
+ * usual way to ask somebody new, and its ask waits like any other.
  */
 function ask(
   db: ReturnType<typeof getDb>,
@@ -2036,7 +2041,7 @@ function ask(
       `/v1/calendars/${calendarId}/invited/${person.handle}`,
       JSON.stringify(
         userId.startsWith(LOCAL_PERSON)
-          ? {}
+          ? { removed: false }
           : {
               userId,
               removed:
