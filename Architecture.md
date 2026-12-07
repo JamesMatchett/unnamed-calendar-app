@@ -1934,7 +1934,8 @@ closed learns of a change made elsewhere at its next sign-in or its next visit t
 Settings, which is enough for a switch that is only drawn there.
 
 **Who may be asked, and when they see it, December 2026 (decision 57).**
-`inviteByHandle`, `reaching` and `keptInvites` in `src/packages/api/src/invites.ts`.
+`inviteByHandle`, `reaching`, `keptInvites` and `heldFor` in
+`src/packages/api/src/invites.ts`.
 
 This is the rule for asking somebody to a one-off event, and the last of the four
 changes it took (decisions 54 to 56 are the other three). Before it, one account could
@@ -1957,10 +1958,11 @@ on(PUT /v1/calendars/{calendarId}/invited/{handle})
   I have not asked them to be friends, and
     they do not take invites from anybody          403, reason "friends_only"
   I am a guest and its maker removed them          403 (decision 53)
-  an invite to this event already waits for them   200 "invited", nothing written
   we are not friends, and
-    5 of mine are being kept for them already      403, reason "invite_cap"
-    I have asked 20 non-friends this hour          429, reason "invite_rate"
+    5 of mine to other events wait for them        403, reason "invite_cap"
+    I have asked non-friends 20 times this hour    429, reason "invite_rate"
+  an invite to this event already waits for them,
+    and it has reached them or I am not a friend   200 "invited", nothing written
   otherwise                                        200 "invited"
 
 an invite has reached somebody (they are shown it, and can say yes to it) when
@@ -2000,24 +2002,48 @@ The owner's wording was "they have invited you to x events and y calendars"; nob
 can be asked to a calendar by name through the server yet (§7.1 B), so only events are
 counted, and calendars belong beside them when they can be.
 
-*Two limits, both on asking somebody who is not a friend*, and both applied only when
-an invite would be written, so asking again where one stands costs nothing.
+*An invite that has not reached them does not stand in a friend's way.* There is one
+invite per person per event, and the first to be made stands. An invite kept for
+somebody the person has not said yes to would otherwise be that one: a friend asking
+afterwards would write nothing, be told "invited", and the person would be shown
+neither. So a friend's invite replaces one that has not reached them, on the condition
+that it is still the one that was read. Somebody who is not a friend replaces nothing
+this way, since theirs would reach the person no sooner.
+
+*Two limits, both on asking somebody who is not a friend.*
 
 - **Five kept for one person behind one request** (`KEPT_INVITES_MAX`, in core because
   the phone says the number too). They are not shown those invites, so nothing else
-  would stop a request arriving with fifty. Counted from the invites themselves, so an
-  event called off leaves room. It is not a lock: two asks at once can leave one over,
-  which is the soft cap the owner asked for. Refused with a 403, since only the
-  person's answer changes it.
-- **Twenty non-friends an hour, across everybody** (`NON_FRIEND_INVITES_PER_HOUR`).
-  Friends are never counted. The count is one item in the asker's own partition
-  (`LIMIT#INVITES`, §4.3). Starting an hour and counting on in it are each one
-  conditional write, so two asks at once cannot share the last place. Hours are the
-  clock's, so a burst across the turn of one can reach twice the limit: a brake, not a
-  meter. Refused with a 429, because it is for now. Twenty is a guess at an evening's
-  planning with a few people just added, and is the owner's to change.
+  would stop a request arriving with fifty. Refused with a 403, since only the
+  person's answer changes it. It has its own count (`heldFor`), which is not the number
+  the person is shown: the asker's invites to OTHER events whose calendar is still
+  there with the asker still in it, whether or not an event stands in it. Counted by
+  `standing`, an invite to an event not made yet or called off would count for
+  nothing, and an asker could make any number of those and then make the events.
+  Deleting the event, or leaving it, is what makes room. It is not a lock: the invites
+  are read consistently, so asks one after another cannot pass it, but asks at the same
+  moment each can. That is the soft cap the owner asked for, with the hour's limit
+  behind it.
+- **Twenty asks of non-friends an hour, across everybody**
+  (`NON_FRIEND_INVITES_PER_HOUR`). Friends are never counted. The count is one item in
+  the asker's own partition (`LIMIT#INVITES`, §4.3). Starting an hour and counting on
+  in it are each one conditional write, so two asks at once cannot share the last
+  place, and only a later hour starts the count again, so an ask stamped in the hour
+  before cannot. Hours are the clock's, so a burst across the turn of one can reach
+  twice the limit: a brake, not a meter. Refused with a 429, because it is for now.
+  Twenty is a guess at an evening's planning with a few people just added, and is the
+  owner's to change.
 
-A refused ask is not counted towards the hour, and neither is one the cap refuses.
+*Neither limit says anything about an invite already made.* Both are decided before the
+invite waiting for the person is read, and from nothing that depends on it: the cap
+leaves out the event being asked to, and every ask of a non-friend that gets as far as
+the hour spends one of it, whether or not anything is then written. Applied only when
+an invite would be written, which is how it was first built, an asker at either limit
+could ask again and read off whether their invite still waited or had been declined,
+and whether somebody else's was there. So asking again where an invite stands costs
+one of the hour, and is never refused by the cap.
+
+An ask refused for the friends rule, or by the cap, is not counted towards the hour.
 
 *The refusals say why, and name nobody.* The owner chose this over a silent no, because
 a name that vanished from "Invited" with no reason would be read as a fault. Each is
@@ -2075,6 +2101,19 @@ somebody is the same `admit` it was.
   that person later lets anyone invite them, those invites appear with everybody
   else's.
 - **A refused invite is not sent again** when things change. The person asks again.
+- **The phone says nothing of the hourly limit.** An invite refused for now stays under
+  "Invited" and on the queue, and because a kept row counts as a failed sync, the
+  banner can say Cal&der cannot be reached until the hour turns. Twenty asks of
+  non-friends in an hour is far from what the app's screens lead anybody to.
+- **The number on a request can go down before it is answered**, when its sender
+  deletes an event or leaves one. So somebody watching a request learns that much
+  about an event they were never shown.
+- **An event that has passed still takes one of the five**, until it is deleted:
+  `standing` has never asked when an event is, for any invite.
+- **The cap can still be read from, coarsely, by a former friend.** Invites made while
+  two people were friends can be declined, and after the friendship ends and a new
+  request is sent, whether a sixth is refused says whether five of the old ones are
+  still waiting.
 - **An ask sent twice can be refused the second time while its invite stands.** If the
   first arrived and its answer was lost, and the friendship or the request ended
   before the phone sent it again, the phone is told no and stops drawing the person as

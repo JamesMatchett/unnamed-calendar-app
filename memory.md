@@ -286,7 +286,7 @@ This is the one large piece of code between here and a useful test.
           they see only "Invited you to 2 events" beside your request, and the invites
           themselves once they accept. Anybody else is refused, and the phone says
           "&sam only takes invites from friends." Two limits: five invites kept for
-          one person behind one request, and twenty people who are not friends asked
+          one person behind one request, and twenty asks of people who are not friends
           in an hour (twenty is my guess, one constant on the server). The switch has
           lost its "soon". "x events and y calendars": only events are counted,
           because nobody can be asked to a calendar by name through the server yet.
