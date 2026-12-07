@@ -783,13 +783,16 @@ and `terraform.tfvars`, the repository variables and GitHub Environments.
   From the owner's notes on build 7. The one "Waiting for you" list is now two sections,
   "Event invites" and then "Calendar invites", each drawn only when it has something in
   it; with no invites there is a single "Invites" heading and the line saying there are
-  none. Drawing only, in `app/people.tsx`: nothing stored, answered or counted changes.
+  none. A thin line now divides the invites from the search for people below them, which
+  the owner asked for on seeing the two sections. Drawing only, in `app/people.tsx`:
+  nothing stored, answered or counted changes.
   This is one reading of "should be separate". The owner was asked whether separate
   meant two sections or two places and had not answered when it was built, so two
   sections on the screen they are already on was taken as the smallest version; moving
   one kind elsewhere would be a further change.
   Seen on a signed-out iPhone 17 simulator with the example data: one event invite under
-  the first heading and two calendar invites under the second. Not seen: a phone with no
+  the first heading, two calendar invites under the second, and the line above the
+  search. Not seen: a phone with no
   invites, with only one kind, or a real phone.
 - **One-off events are drawn in My own plans** (6 December, decision 52; Architecture §7.1
   "Where it is drawn"). The owner redesigned one-off events on top of decision 50: the

@@ -1,7 +1,7 @@
 import { Ionicons } from "@expo/vector-icons";
 import { Stack, useRouter } from "expo-router";
 import { useEffect, useState } from "react";
-import { Alert, Pressable, ScrollView, Text, View } from "react-native";
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
 import { PersonRowItem } from "@/components/PersonRowItem";
 import { SearchBar } from "@/components/SearchBar";
@@ -303,6 +303,14 @@ export default function PeopleScreen() {
               })}
           </View>
         ) : null}
+
+        {/* A line between what is waiting for an answer and the part of the
+            screen for finding people: without it the search box read as the
+            foot of the invites above it. The owner asked for it on seeing the
+            two sections. */}
+        <View
+          style={{ height: StyleSheet.hairlineWidth, backgroundColor: t.color.border }}
+        />
 
         <View style={{ gap: space.sm }}>
           <SearchBar
