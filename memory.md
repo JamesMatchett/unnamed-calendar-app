@@ -287,7 +287,7 @@ This is the one large piece of code between here and a useful test.
           and the invites themselves once they accept. Anybody else is refused, and the
           phone says "&sam only takes invites from friends." Two limits: five things
           asked of one person while you are not friends, and twenty asks of people who
-          are not friends in an hour (you confirmed twenty). Six independent
+          are not friends in an hour (you confirmed twenty). Seven independent
           reviews; the second and third are why each asker now has an invite of their
           own and why the five is a tally of what the asker did, not a count of what
           is waiting, the fourth is why the number on a request counts that tally
@@ -297,7 +297,10 @@ This is the one large piece of code between here and a useful test.
           checked where calendars and events are made, and the sixth is why an
           approval says which request it answers and an ask says whether it knew of
           a removal (an owner's own late request could still bring back somebody
-          removed) (Architecture §7.3 says what each found). **The sixth review's
+          removed) and the seventh is why an owner's invite to somebody removed
+          says which removal it knew of and is checked when it is used, not tidied
+          away after (it could be said yes to in the moment before)
+          (Architecture §7.3 says what each found). **The seventh review's
           fixes have been reviewed by nobody.**
           **Yours to overrule:** the five does not come back when an
           event is called off or left, only when the two become friends; invites you
@@ -305,7 +308,9 @@ This is the one large piece of code between here and a useful test.
           saying no to an event does not stop somebody whose request you accept
           later from showing it to you again; and switching on "Let anyone invite
           me" shows you every kept invite in full while the requests behind them
-          are still unanswered. **Not seen on a device.** **Do not merge this before
+          are still unanswered; and removing somebody who had already left a
+          moment before now marks them removed, so only you can ask them back
+          (it used to be recorded as done and mark nothing). **Not seen on a device.** **Do not merge this before
           a build with 2 is on the phones**: an older build cannot send a friend
           request, so every invite it sends is refused, with the wrong reason ("They
           were removed from this event"). And invites already waiting stop being shown
