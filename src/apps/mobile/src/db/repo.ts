@@ -656,11 +656,17 @@ export function listConnections(): ConnectionRow[] {
   );
 }
 
-// --- friends (§7.3) --------------------------------------------------------
+// --- friends (§7.3, decisions 54 and 55) ------------------------------------
 //
-// Prototype against local data: the `directory` table stands in for the
-// discovery API, and only the current user's `friends` rows exist. The shapes
-// match §7.3 so that swapping the queries for API calls is a contained change.
+// The server keeps who is friends with whom. The `friends` table is this
+// phone's copy of its answer, drawn from at once and replaced whole at each
+// sync (replaceFriends), and `directory` is the names and handles of the
+// people in it. A change made here is drawn straight away and queued like any
+// other write.
+//
+// The example people are the exception: they exist on this phone and nowhere
+// else, so nothing about them is ever sent and the server's answer leaves
+// them alone.
 
 export type FriendStatus = "pending_out" | "pending_in" | "accepted";
 
@@ -753,12 +759,63 @@ export function listFriends(status: FriendStatus): PersonRow[] {
   );
 }
 
-export function sendFriendRequest(userId: string): void {
-  getDb().runSync(
-    `INSERT INTO friends (user_id, status, grants, since) VALUES (?, 'pending_out', 'none', ?)
-     ON CONFLICT (user_id) DO NOTHING`,
-    [userId, new Date().toISOString()],
+/** The id of a queued friend write. One for each kind and person, so a repeat replaces it. */
+const friendWriteId = (kind: "ask" | "accept" | "remove", who: string): string =>
+  `friend:${kind}:${who}`;
+
+/**
+ * Queue a write about one friend. It belongs to no calendar, like the profile
+ * write. Call inside a transaction with the row it is about.
+ */
+function queueFriendWrite(
+  db: ReturnType<typeof getDb>,
+  kind: "ask" | "accept" | "remove",
+  who: string,
+  method: "PUT" | "DELETE",
+  path: string,
+): void {
+  db.runSync(
+    `INSERT OR REPLACE INTO mutation_queue (mutation_id, calendar_id, method, path, body, queued_at)
+     VALUES (?, '', ?, ?, '{}', ?)`,
+    [friendWriteId(kind, who), method, path, new Date().toISOString()],
   );
+}
+
+/**
+ * Ask somebody to be friends.
+ *
+ * They are asked by their handle, which is all this phone is sure the server
+ * also knows of them: somebody added from a code has an id made up here until
+ * the server says who they are (adoptAsked).
+ *
+ * Asking somebody who has already asked me is saying yes, here as on the
+ * server.
+ */
+export function sendFriendRequest(userId: string): void {
+  if (userId === CURRENT_USER_ID) return;
+  const db = getDb();
+  const person = db.getFirstSync<{ handle: string; status: FriendStatus | null }>(
+    `SELECT d.handle, f.status FROM directory d
+       LEFT JOIN friends f ON f.user_id = d.user_id
+      WHERE d.user_id = ?`,
+    [userId],
+  );
+  if (!person) return;
+  if (person.status === "pending_in") {
+    acceptFriendRequest(userId);
+    return;
+  }
+  if (person.status !== null) return;
+
+  db.withTransactionSync(() => {
+    db.runSync(
+      `INSERT INTO friends (user_id, status, grants, since) VALUES (?, 'pending_out', 'none', ?)
+       ON CONFLICT (user_id) DO NOTHING`,
+      [userId, new Date().toISOString()],
+    );
+    if (isExamplePerson(userId)) return;
+    queueFriendWrite(db, "ask", person.handle, "PUT", `/v1/me/friend-requests/${person.handle}`);
+  });
   notifyChanged();
 }
 
@@ -775,23 +832,21 @@ export function personByHandle(handle: string): PersonRow | null {
 export const isMe = (handle: string): boolean =>
   personByHandle(handle)?.user_id === CURRENT_USER_ID;
 
+/** How the id of somebody the server has not yet named begins. */
+const LOCAL_PERSON = "local:";
+
 /**
- * Somebody scanned from a code, who this phone has never heard of (§7.3).
+ * Somebody this phone has never heard of, from a scanned code or a typed
+ * handle (§7.3).
  *
- * In a finished app this would not exist: the handle would go to the server,
- * which knows who it belongs to. There is no server, so the code carries the
- * name as well as the handle and this writes both down locally, which is what
- * makes scanning work between two people in the same room today.
+ * Only the handle is known, and the server is not asked who holds it until
+ * the request goes (the answer to a friend request is the only way to ask).
+ * So they are written down under an id made up from the handle, which makes
+ * adding the same handle twice one row, and the id is marked local. When the
+ * server answers, every row is moved to their real id (adoptAsked).
  *
- * The user id is derived from the handle rather than random, so scanning the
- * same code twice updates one row instead of making a second person. It is
- * marked local: when sync arrives, these rows are claims to be reconciled
- * against real accounts, not accounts themselves, and a prefix is how that
- * reconciliation will find them.
- *
- * The name is a hint, from the code, chosen by whoever made it. The handle is
- * the part that will be verified later, so nothing here treats the name as
- * proof of anything.
+ * The name is whatever an older code claimed, or nothing. The server's
+ * replaces it.
  */
 export function rememberScannedPerson(handle: string, displayName: string): string | null {
   const tag = normaliseHandle(handle);
@@ -801,7 +856,7 @@ export function rememberScannedPerson(handle: string, displayName: string): stri
   if (existing) return existing.user_id;
 
   const db = getDb();
-  const userId = `local:${tag}`;
+  const userId = `${LOCAL_PERSON}${tag}`;
   const name = displayName.trim().slice(0, 60) || `&${tag}`;
 
   db.runSync(
@@ -814,17 +869,251 @@ export function rememberScannedPerson(handle: string, displayName: string): stri
   return userId;
 }
 
+/** Say yes to somebody who asked. */
 export function acceptFriendRequest(userId: string): void {
-  getDb().runSync(
-    "UPDATE friends SET status = 'accepted', since = ? WHERE user_id = ?",
-    [new Date().toISOString(), userId],
-  );
+  const db = getDb();
+  db.withTransactionSync(() => {
+    const accepted = db.runSync(
+      "UPDATE friends SET status = 'accepted', since = ? WHERE user_id = ? AND status = 'pending_in'",
+      [new Date().toISOString(), userId],
+    );
+    if (accepted.changes === 0 || isExamplePerson(userId)) return;
+    queueFriendWrite(db, "accept", userId, "PUT", `/v1/me/friends/${userId}`);
+  });
   notifyChanged();
 }
 
-/** Declining, cancelling an outgoing request and unfriending are the same write. */
+/**
+ * Declining, cancelling an outgoing request and unfriending are the same
+ * write, here and on the server.
+ *
+ * A request that has not left this phone is taken off the queue and that is
+ * all. Nothing is sent, and the other person never sees it. Sending the
+ * removal as well would be wrong as well as needless: to the server, a
+ * removal from somebody who holds nothing is an answer to the OTHER person's
+ * request, and would ignore one this phone has not been shown yet.
+ *
+ * One that is on its way at this moment is caught when its answer comes back
+ * and finds its row gone (adoptAsked).
+ */
 export function removeFriend(userId: string): void {
-  getDb().runSync("DELETE FROM friends WHERE user_id = ?", [userId]);
+  const db = getDb();
+  db.withTransactionSync(() => {
+    const person = db.getFirstSync<{ handle: string }>(
+      "SELECT handle FROM directory WHERE user_id = ?",
+      [userId],
+    );
+    db.runSync("DELETE FROM friends WHERE user_id = ?", [userId]);
+    if (!person || isExamplePerson(userId)) return;
+    const unsent = db.runSync("DELETE FROM mutation_queue WHERE mutation_id = ?", [
+      friendWriteId("ask", person.handle),
+    ]);
+    if (unsent.changes > 0 || userId.startsWith(LOCAL_PERSON)) return;
+    queueFriendWrite(db, "remove", userId, "DELETE", `/v1/me/friends/${userId}`);
+  });
+  notifyChanged();
+}
+
+/**
+ * The server answered a friend request: this is who holds the handle.
+ *
+ * Whoever was written down under a made-up id is moved to their real one and
+ * takes the server's name, as for an invite (adoptInvited). When they had
+ * already asked me, the answer says we are friends and the row says so too.
+ *
+ * `cancelled` is true when the request was taken back while it was on its
+ * way. It arrived all the same, so it is withdrawn, now that there is an id
+ * to withdraw it by.
+ *
+ * Not inside a transaction: adoptInvited moves rows in its own.
+ */
+export function adoptAsked(
+  person: { userId: string; handle: string; displayName: string; state: "requested" | "friends" },
+  cancelled: boolean,
+): void {
+  adoptInvited(person);
+  const db = getDb();
+  db.withTransactionSync(() => {
+    if (cancelled) {
+      const again = db.getFirstSync<{ n: number }>(
+        "SELECT COUNT(*) AS n FROM friends WHERE user_id = ?",
+        [person.userId],
+      );
+      if ((again?.n ?? 0) === 0) {
+        queueFriendWrite(db, "remove", person.userId, "DELETE", `/v1/me/friends/${person.userId}`);
+      }
+      return;
+    }
+    if (person.state !== "friends") return;
+    db.runSync(
+      "UPDATE friends SET status = 'accepted', since = ? WHERE user_id = ? AND status = 'pending_out'",
+      [new Date().toISOString(), person.userId],
+    );
+  });
+  notifyChanged();
+}
+
+/**
+ * A friend request the server would not take: nobody has that handle.
+ *
+ * They stop being drawn as asked, because they were not. Returns what to
+ * call them, so whoever asked can be told; null when this phone has no such
+ * request written down.
+ */
+export function forgetFriendAsk(handle: string): string | null {
+  const db = getDb();
+  const person = db.getFirstSync<{ user_id: string; display_name: string }>(
+    `SELECT d.user_id, d.display_name FROM friends f
+       JOIN directory d ON d.user_id = f.user_id
+      WHERE d.handle = ? AND f.status = 'pending_out'`,
+    [handle],
+  );
+  if (!person) return null;
+  db.runSync("DELETE FROM friends WHERE user_id = ?", [person.user_id]);
+  notifyChanged();
+  return person.display_name;
+}
+
+/** Somebody in one of the server's three lists (FriendView in the API). */
+export interface ServerFriend {
+  userId: string;
+  /** Null for somebody who had no handle when the server wrote them down. */
+  handle: string | null;
+  displayName: string;
+  since: string;
+}
+
+export interface ServerFriends {
+  friends: ServerFriend[];
+  sent: ServerFriend[];
+  waiting: ServerFriend[];
+}
+
+/**
+ * Keep exactly the friends and requests the server says there are.
+ *
+ * Replaced whole, like the waiting invites: somebody who unfriended me, or
+ * took a request back, is simply not in the next answer. Returns false, and
+ * changes nothing, while a friend write of mine is still queued, because the
+ * answer was made without it and would undo what the screen already shows.
+ *
+ * What stays as it is:
+ *   - the example people, whom the server has never heard of;
+ *   - what I let each friend see (`grants`), which is not on the server yet.
+ *
+ * `directory` allows a handle once. The server's answer wins it from anybody
+ * but me: the handle in a request I sent is the one they had when I asked
+ * (the server reads nobody's profile for a request, §7.3), so it can be one
+ * that has since become mine, and that person is left out sooner than lose
+ * my own row. Friends go in last so that, of two people shown with the same
+ * handle, the one whose handle was read today keeps it.
+ *
+ * Somebody with no handle cannot be drawn by this table and is left out.
+ */
+export function replaceFriends(lists: ServerFriends): boolean {
+  const db = getDb();
+  const queued = (): boolean =>
+    (db.getFirstSync<{ n: number }>(
+      "SELECT COUNT(*) AS n FROM mutation_queue WHERE mutation_id LIKE 'friend:%'",
+    )?.n ?? 0) > 0;
+  if (queued()) return false;
+
+  const people = (
+    [
+      ...lists.waiting.map((p) => ({ ...p, status: "pending_in" as const })),
+      ...lists.sent.map((p) => ({ ...p, status: "pending_out" as const })),
+      ...lists.friends.map((p) => ({ ...p, status: "accepted" as const })),
+    ] satisfies (ServerFriend & { status: FriendStatus })[]
+  ).flatMap((p) =>
+    typeof p.handle === "string" && p.handle !== "" && p.userId !== CURRENT_USER_ID && !isExamplePerson(p.userId)
+      ? [{ ...p, handle: p.handle }]
+      : [],
+  );
+
+  // Somebody added from a code is still under the id made up for them when
+  // the answer to their request never arrived (the app was closed on it).
+  // Before the transaction: moving a person runs its own.
+  for (const p of people) {
+    const standIn = `${LOCAL_PERSON}${p.handle}`;
+    const held = db.getFirstSync<{ n: number }>(
+      "SELECT COUNT(*) AS n FROM directory WHERE user_id = ?",
+      [standIn],
+    );
+    if ((held?.n ?? 0) > 0) rekeyUser(db, standIn, p.userId);
+  }
+
+  db.withTransactionSync(() => {
+    const kept = new Set<string>();
+    for (const p of people) {
+      const holder = db.getFirstSync<{ user_id: string }>(
+        "SELECT user_id FROM directory WHERE handle = ?",
+        [p.handle],
+      );
+      if (holder?.user_id === CURRENT_USER_ID) continue;
+      if (holder && holder.user_id !== p.userId) {
+        db.runSync("DELETE FROM directory WHERE user_id = ?", [holder.user_id]);
+        kept.delete(holder.user_id);
+      }
+      db.runSync(
+        `INSERT INTO directory (user_id, handle, display_name, email)
+         VALUES (?,?,?,NULL)
+         ON CONFLICT (user_id) DO UPDATE SET handle = excluded.handle, display_name = excluded.display_name`,
+        [p.userId, p.handle, p.displayName.trim() === "" ? `&${p.handle}` : p.displayName.trim()],
+      );
+      db.runSync(
+        `INSERT INTO friends (user_id, status, grants, since) VALUES (?, ?, 'none', ?)
+         ON CONFLICT (user_id) DO UPDATE SET status = excluded.status, since = excluded.since`,
+        [p.userId, p.status, p.since],
+      );
+      kept.add(p.userId);
+    }
+
+    const held = db.getAllSync<{ user_id: string }>("SELECT user_id FROM friends");
+    for (const row of held) {
+      if (kept.has(row.user_id) || isExamplePerson(row.user_id)) continue;
+      db.runSync("DELETE FROM friends WHERE user_id = ?", [row.user_id]);
+    }
+  });
+  notifyChanged();
+  return true;
+}
+
+/**
+ * Send, once, the requests that were made while friends lived on this phone
+ * alone.
+ *
+ * Before the server kept friendship, adding somebody wrote a row here and
+ * told nobody. Those people were asked as far as whoever holds this phone is
+ * concerned, so they are asked for real the first time this runs, and the
+ * first answer from the server (replaceFriends) then drops whatever it does
+ * not know. Without this, an update would quietly empty the "Asked" list.
+ *
+ * Only requests going out. Nothing else from that time is real: the only
+ * people ever shown as friends, or as having asked, were the example people.
+ */
+export function queuePhoneOnlyRequests(): void {
+  const db = getDb();
+  const done = db.getFirstSync<{ value: string }>(
+    "SELECT value FROM meta WHERE key = 'friends_on_server'",
+  );
+  if (done) return;
+  db.withTransactionSync(() => {
+    const rows = db.getAllSync<{ user_id: string; handle: string }>(
+      `SELECT d.user_id, d.handle FROM friends f
+         JOIN directory d ON d.user_id = f.user_id
+        WHERE f.status = 'pending_out'`,
+    );
+    const at = new Date().toISOString();
+    for (const row of rows) {
+      if (isExamplePerson(row.user_id)) continue;
+      db.runSync(
+        `INSERT OR IGNORE INTO mutation_queue (mutation_id, calendar_id, method, path, body, queued_at)
+         VALUES (?, '', 'PUT', ?, '{}', ?)`,
+        [friendWriteId("ask", row.handle), `/v1/me/friend-requests/${row.handle}`, at],
+      );
+    }
+    db.runSync("INSERT OR REPLACE INTO meta (key, value) VALUES ('friends_on_server', ?)", [at]);
+  });
   notifyChanged();
 }
 
@@ -1437,10 +1726,10 @@ export const isExamplePerson = (userId: string): boolean => userId.startsWith("0
 /**
  * Everybody you have added, whether or not they have answered.
  *
- * Both, because a friend request does not leave this phone yet: somebody
- * added by their code stays "request sent" for good, and they are exactly who
- * you would want to ask. What reaches them is their handle, which the code
- * carried and the server can look up.
+ * Both, because somebody who has not answered a friend request yet is still
+ * somebody you would want to ask, and the server does not yet mind who asks
+ * whom (that is the rule still to come, decision 54). What reaches them is
+ * their handle, which the server can look up.
  */
 export function listInvitablePeople(): InvitablePerson[] {
   return getDb()

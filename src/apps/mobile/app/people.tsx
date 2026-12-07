@@ -10,6 +10,7 @@ import type { FriendGrants } from "@/db/repo";
 import {
   acceptFriendRequest,
   getProfile,
+  normaliseHandle,
   answerEventInvite,
   answerInvite,
   listEventInvitesForMe,
@@ -23,6 +24,8 @@ import {
   sendFriendRequest,
   serverInviteCalendar,
 } from "@/db/repo";
+import { HANDLE_MIN } from "@calder/core";
+
 import { formatDateRange, formatDayShort, formatEventTime } from "@/lib/format";
 import { answerWaitingInvite, tellAnswer } from "@/lib/invites";
 import { shareMyLink } from "@/lib/share";
@@ -32,10 +35,11 @@ import { radius, space, type, useTheme } from "@/theme";
 /**
  * People: a destination, not a feed (§3.5).
  *
- * Invites sit at the top because they are waiting on an answer. Connections are
- * DERIVED from shared calendar membership (§7.2) — there is no friends graph,
- * no requests to send and nothing to search, because the graph already exists
- * implicitly in who you have planned with.
+ * Invites sit at the top because they are waiting on an answer. Friends and
+ * the requests either way are the server's (§7.3, decisions 54 and 55): what
+ * is drawn is this phone's copy of its answer, and adding, accepting,
+ * ignoring and removing are queued writes like any other. The suggestions
+ * underneath are still derived from who you have planned with (§7.2).
  */
 export default function PeopleScreen() {
   const t = useTheme();
@@ -53,6 +57,18 @@ export default function PeopleScreen() {
   const history = useQuery("people-notifs", () => listPeopleNotifications());
   const results = useQuery(`search:${query}`, () => searchPeople(query));
   const searching = query.trim().length > 0;
+
+  // Search reads this phone, so it only finds people it has already met.
+  // Anybody else is reached by their handle, which goes to the server as a
+  // friend request: there is no asking who holds a handle without making one
+  // (§7.3). Offered only when what was typed IS a handle, sigil aside, so a
+  // name with a space in it is not squeezed into one nobody typed.
+  const typed = query.trim().replace(/^[&@]+/, "").toLowerCase();
+  const addable =
+    typed.length >= HANDLE_MIN &&
+    typed === normaliseHandle(typed) &&
+    typed !== normaliseHandle(profile.handle) &&
+    !results.some((p) => p.handle === typed);
 
   // Opening the surface is the acknowledgement. Invites are unaffected: they
   // stay live until answered, which is the whole reason they are not news.
@@ -274,10 +290,26 @@ export default function PeopleScreen() {
             ))}
           </View>
 
+          {addable ? (
+            <Card style={{ gap: space.xs }}>
+              <Pressable
+                onPress={() =>
+                  router.push({ pathname: "/add/[handle]", params: { handle: typed } })
+                }
+                accessibilityRole="button"
+              >
+                <Text style={{ ...type.label, color: t.color.accent }}>Add &{typed}</Text>
+              </Pressable>
+              <Muted>
+                If that is somebody's handle, this asks them to be friends.
+              </Muted>
+            </Card>
+          ) : null}
+
           {searching ? (
             results.length === 0 ? (
               <Card style={{ gap: space.sm }}>
-                <Muted>Nobody matching "{query.trim()}".</Muted>
+                <Muted>Nobody you've met matches "{query.trim()}".</Muted>
                 <Pressable
                   onPress={invite}
                   accessibilityRole="button"
