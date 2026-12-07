@@ -280,17 +280,21 @@ This is the one large piece of code between here and a useful test.
           through `putProfile`, and "Let anyone invite me" in the phone's Settings.
           Off unless turned on. **Nothing reads it yet**, so the switch says "Soon
           only your friends will be able to invite you". **Not seen on a device.**
-    - [x] 4. The rule (decision 57, 7 December). `inviteByHandle` refuses with a
-          403 unless the two are friends (`areFriends`) or the person asked has the
-          setting on. The phone says "&sam only takes invites from friends." and the
-          switch has lost its "soon". When you pick guests, people who have not
-          answered your friend request are still offered, with "Not a friend yet, so
-          they may not get the invite" under the name: the setting exists for them,
-          and a phone is not told who has it on. **Not seen on a device.** **Do not
-          merge this before a build with 2 is on the phones and friends have been
-          made again on the server**, or every invite from an older build is refused,
-          and an older build gives the wrong reason ("They were removed from this
-          event"). Invites already waiting are left as they are.
+    - [x] 4. The rule (decision 57, 7 December), as you changed it that day. A
+          friend, or somebody with the setting on, is asked and shown the invite.
+          Somebody you have asked to be friends is asked too, and the invite is kept:
+          they see only "Invited you to 2 events" beside your request, and the invites
+          themselves once they accept. Anybody else is refused, and the phone says
+          "&sam only takes invites from friends." Two limits: five invites kept for
+          one person behind one request, and twenty people who are not friends asked
+          in an hour (twenty is my guess, one constant on the server). The switch has
+          lost its "soon". "x events and y calendars": only events are counted,
+          because nobody can be asked to a calendar by name through the server yet.
+          **Not seen on a device.** **Do not merge this before a build with 2 is on
+          the phones**: an older build cannot send a friend request, so every invite
+          it sends is refused, with the wrong reason ("They were removed from this
+          event"). And invites already waiting stop being shown until the two people
+          are friends on the server; they are kept, not deleted.
   - [ ] **The person who asked never hears a no**, cannot withdraw one person's invite
         without removing the event, and a guest has no way to leave on the phone.
   - [ ] **Builds 1 to 5 draw a one-off calendar in the Calendars list**, as an ordinary
@@ -713,7 +717,7 @@ November 2026 (first item of T0).
 | Backend architecture | Settled — Architecture.md v0.2, 44 logged decisions |
 | Data model | Settled to the key-schema level; item attributes specified in §4.3 |
 | Sync and offline | **Built.** Change log, delta endpoint, mutation queue, client push/pull (§5) |
-| Invites, membership, roles | The invite link, joining and approval are on the API (§7.1 "As built", decision 49), with leaving and removal. A named person can be asked to a one-off event by handle (decision 50) if they are a friend of whoever asks or let anyone invite them (decision 57, on dev once its pull request merges). Inviting a named person to a calendar and changing roles are still local |
+| Invites, membership, roles | The invite link, joining and approval are on the API (§7.1 "As built", decision 49), with leaving and removal. A named person can be asked to a one-off event by handle (decision 50) if they are a friend of whoever asks, have been asked to be one, or let anyone invite them (decision 57, on dev once its pull request merges). Inviting a named person to a calendar and changing roles are still local |
 | Event lifecycle and approvals | Designed (§8); create, edit, cancel, delete and RSVP are on the API, suggestions are still local |
 | App IA and key flows | Settled (§3.5) |
 | Festivals, promoters, SEO | Designed but **deferred past v1** (§6.4–6.6) |
