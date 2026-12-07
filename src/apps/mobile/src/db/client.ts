@@ -75,6 +75,8 @@ function addMissingColumns(database: SQLite.SQLiteDatabase): void {
     // are spare. A JSON array, because it is read whole and never queried.
     ["rsvps", "tickets_for", "TEXT"],
     ["rsvps", "spare_tickets", "INTEGER NOT NULL DEFAULT 0"],
+    // How many events somebody who asked to be friends has invited me to.
+    ["friends", "invited_events", "INTEGER NOT NULL DEFAULT 0"],
   ];
 
   for (const [table, column, decl] of added) {

@@ -679,7 +679,28 @@ export interface PersonRow {
   grants: "none" | "busy" | "full" | null;
   /** 1 while a friend request to them is still waiting to leave this phone. */
   unsent: number;
+  /**
+   * For somebody who has asked me to be friends: how many events they have
+   * invited me to, which I am shown once I accept. Null for nobody I know.
+   */
+  invited_events: number | null;
 }
+
+/**
+ * What a friend request says about the invites kept behind it, or null when
+ * there are none. The invites themselves are not on this phone: the server
+ * keeps them until the request is accepted (decision 57), and the number is
+ * all it sends.
+ *
+ * Events only. Nobody can be asked to a calendar by name through the server
+ * yet (§7.1 B); when they can, calendars are counted here beside them.
+ */
+export const keptInvitesLine = (count: number | null | undefined): string | null =>
+  count === null || count === undefined || count <= 0
+    ? null
+    : count === 1
+      ? "Invited you to 1 event"
+      : `Invited you to ${count} events`;
 
 export interface SuggestionRow extends PersonRow {
   shared_calendars: number;
@@ -690,7 +711,8 @@ export interface SuggestionRow extends PersonRow {
 const UNSENT = "EXISTS (SELECT 1 FROM mutation_queue q WHERE q.mutation_id = 'friend:ask:' || d.handle) AS unsent";
 
 const PERSON_SELECT = `
-  SELECT d.user_id, d.handle, d.display_name, d.email, f.status, f.grants, ${UNSENT}
+  SELECT d.user_id, d.handle, d.display_name, d.email, f.status, f.grants, f.invited_events,
+         ${UNSENT}
     FROM directory d
     LEFT JOIN friends f ON f.user_id = d.user_id
 `;
@@ -732,6 +754,7 @@ export function searchPeople(query: string): PersonRow[] {
 export function listSuggestions(): SuggestionRow[] {
   return getDb().getAllSync<SuggestionRow>(
     `SELECT d.user_id, d.handle, d.display_name, d.email, f.status, f.grants, 0 AS unsent,
+            f.invited_events,
             COUNT(DISTINCT other.calendar_id) AS shared_calendars,
             (SELECT COUNT(*)
                FROM rsvps mine
@@ -879,7 +902,9 @@ export function acceptFriendRequest(userId: string): void {
   const db = getDb();
   db.withTransactionSync(() => {
     const accepted = db.runSync(
-      "UPDATE friends SET status = 'accepted', since = ? WHERE user_id = ? AND status = 'pending_in'",
+      // The invites they made are no longer kept: the server lists them from
+      // the next sync, so the number stops here.
+      "UPDATE friends SET status = 'accepted', since = ?, invited_events = 0 WHERE user_id = ? AND status = 'pending_in'",
       [new Date().toISOString(), userId],
     );
     if (accepted.changes === 0 || isExamplePerson(userId)) return;
@@ -1046,6 +1071,8 @@ export interface ServerFriend {
   handle: string | null;
   displayName: string;
   since: string;
+  /** On a request waiting for me: how many events they have invited me to. */
+  invitedToEvents?: number;
 }
 
 export interface ServerFriends {
@@ -1128,12 +1155,22 @@ export function replaceFriends(lists: ServerFriends): boolean {
         [p.userId, p.handle, p.displayName.trim() === "" ? `&${p.handle}` : p.displayName.trim()],
       );
       db.runSync(
-        `INSERT INTO friends (user_id, status, grants, since) VALUES (?, ?, 'none', ?)
+        `INSERT INTO friends (user_id, status, grants, since, invited_events) VALUES (?, ?, 'none', ?, ?)
          ON CONFLICT (user_id) DO UPDATE SET
            grants = CASE WHEN friends.status = 'accepted' AND excluded.status = 'accepted'
                          THEN friends.grants ELSE 'none' END,
-           status = excluded.status, since = excluded.since`,
-        [p.userId, p.status, p.since],
+           status = excluded.status, since = excluded.since,
+           invited_events = excluded.invited_events`,
+        [
+          p.userId,
+          p.status,
+          p.since,
+          // Only a request to me has invites kept behind it, and only a whole
+          // number from the server is believed.
+          p.status === "pending_in" && Number.isInteger(p.invitedToEvents) && (p.invitedToEvents ?? 0) > 0
+            ? (p.invitedToEvents ?? 0)
+            : 0,
+        ],
       );
       kept.add(p.userId);
     }
@@ -1799,11 +1836,11 @@ export const isExamplePerson = (userId: string): boolean => userId.startsWith("0
  * Everybody you have added, whether or not they have answered.
  *
  * Friends, whom the server lets you ask (decision 57). And people who have
- * not answered your request yet, because the server lets you ask them too if
- * they have switched on "Let anyone invite me", and this phone is not told
- * who has: that is theirs to say, and it is given away only in the refusal.
- * So they are offered, marked (invitableCaption), and whoever asks is told
- * when the server says no (sync.ts). What reaches them is their handle.
+ * not answered your request yet: the server takes an invite to them and
+ * keeps it until they say yes, when they are shown it. So they are offered,
+ * marked (invitableCaption). Whoever asks is told if the server says no,
+ * which it does when five are already waiting for that person (sync.ts).
+ * What reaches them is their handle.
  */
 export function listInvitablePeople(): InvitablePerson[] {
   return getDb()
@@ -1834,7 +1871,7 @@ export const invitableCaption = (p: InvitablePerson): string | null => {
       ? "Example, stays on this phone"
       : p.friend
         ? null
-        : "Not a friend yet, so they may not get the invite",
+        : "Not a friend yet. They see the invite once they accept your request.",
   ].filter((part): part is string => part !== null);
   return parts.length === 0 ? null : parts.join(" · ");
 };
@@ -1953,8 +1990,9 @@ function ask(
  *
  * Anybody in the event may (decision 53), so this is the same write whether
  * I made the event or came to it as a guest. The server is what says no: to
- * a guest asking back somebody its maker removed, and to anybody asking a
- * person who is not their friend and does not take invites from everybody
+ * a guest asking back somebody its maker removed, to anybody asking a person
+ * they have not asked to be friends who does not take invites from
+ * everybody, and to a sixth invite waiting behind one friend request
  * (decision 57). The queue tells whoever asked when it does (sync.ts).
  */
 export function askToOneOff(calendarId: string, userId: string): void {
@@ -3444,7 +3482,7 @@ export interface FriendProfileRow extends PersonRow {
 export function friendProfile(userId: string): FriendProfileRow | null {
   return getDb().getFirstSync<FriendProfileRow>(
     `SELECT d.user_id, d.handle, d.display_name, d.email,
-            f.status, f.grants, f.shares, f.since, ${UNSENT}
+            f.status, f.grants, f.shares, f.since, f.invited_events, ${UNSENT}
        FROM directory d
        LEFT JOIN friends f ON f.user_id = d.user_id
       WHERE d.user_id = ?`,

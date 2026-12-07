@@ -6,7 +6,7 @@ import { Alert, Pressable, ScrollView, Text, View } from "react-native";
 import { PersonRowItem } from "@/components/PersonRowItem";
 import { SearchBar } from "@/components/SearchBar";
 import { Card, EmptyState, Muted } from "@/components/ui";
-import type { FriendGrants } from "@/db/repo";
+import { type FriendGrants, keptInvitesLine } from "@/db/repo";
 import {
   acceptFriendRequest,
   getProfile,
@@ -382,6 +382,10 @@ export default function PeopleScreen() {
                   key={p.user_id}
                   person={p}
                   onPress={() => openPerson(p.user_id)}
+                  // What they have asked me to is kept until I say yes, and
+                  // this is the one place it is mentioned: how many, not what.
+                  context={keptInvitesLine(p.invited_events) ?? undefined}
+                  contextTone="notice"
                   actions={[
                     {
                       label: "Accept",

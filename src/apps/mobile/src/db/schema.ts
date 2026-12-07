@@ -230,6 +230,10 @@ CREATE TABLE IF NOT EXISTS friends (
   -- it were theirs would be a lie in the one place that must not lie.
   shares  TEXT NOT NULL DEFAULT 'none' CHECK (shares IN ('none','busy','full')),
   since   TEXT NOT NULL,
+  -- For somebody who has asked me: how many events they have invited me to.
+  -- Those invites are kept by the server until I say yes (decision 57), and
+  -- this number is all that is said of them before then.
+  invited_events INTEGER NOT NULL DEFAULT 0,
   FOREIGN KEY (user_id) REFERENCES directory(user_id) ON DELETE CASCADE
 );
 

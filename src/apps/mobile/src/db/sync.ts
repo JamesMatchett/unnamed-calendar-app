@@ -9,7 +9,7 @@ import type {
 
 import { Alert } from "react-native";
 
-import { isDeviceOnlyCover, looksLikePictureRef } from "@calder/core";
+import { KEPT_INVITES_MAX, isDeviceOnlyCover, looksLikePictureRef } from "@calder/core";
 
 import { call, profile, type ApiFailure, type Method } from "@/lib/api";
 import { idToken, uidFromToken } from "@/lib/auth";
@@ -618,8 +618,13 @@ async function push(
 
     const noRoute =
       isFriendWrite(row) && error.kind === "status" && error.status === 404 && !saidNotFound(error);
+    // An invite refused for now: too many people who are not friends asked
+    // in the hour (decision 57). It is kept and sent again later, which a
+    // 4xx otherwise never is.
+    const notYet =
+      askedPath(row.path) !== null && error.kind === "status" && error.status === 429;
 
-    if (error.kind === "status" && error.status >= 400 && error.status < 500 && !noRoute) {
+    if (error.kind === "status" && error.status >= 400 && error.status < 500 && !noRoute && !notYet) {
       if (__DEV__) console.warn(`[sync] dropped ${row.method} ${row.path}: ${describe(error)}`);
       if (row.path === PROFILE_PATH && error.status === 409) {
         // Kept until handleRefused knows what the account does hold.
@@ -656,20 +661,23 @@ async function push(
             `Nobody on Cal&der has the handle &${asked.handle} yet. Ask them for their code again once they've set one.`,
           );
         }
-        // A 403 is one of two things, and the server says which. Somebody
-        // who is not my friend and does not take invites from everybody
-        // (decision 57), in the words the owner chose: the handle I typed,
-        // and nothing about them that the server did not say. Or a guest
-        // asking back somebody the event's maker removed (decision 53).
-        // Said plainly either way, or the name just vanishes.
+        // A 403 is one of three things, and the server says which. Somebody
+        // I have not asked to be friends who does not take invites from
+        // everybody (decision 57), in the words the owner chose: the handle
+        // I typed, and nothing about them that the server did not say.
+        // Somebody who has not answered my request and already has as many
+        // invites waiting as are kept for one person. Or a guest asking back
+        // somebody the event's maker removed (decision 53). Said plainly
+        // each time, or the name just vanishes.
         if (name !== null && error.status === 403) {
-          const friendsOnly =
-            (error.body as { reason?: unknown } | undefined)?.reason === "friends_only";
+          const reason = (error.body as { reason?: unknown } | undefined)?.reason;
           Alert.alert(
             `${name} wasn't invited`,
-            friendsOnly
+            reason === "friends_only"
               ? `&${asked.handle} only takes invites from friends.`
-              : "They were removed from this event, so only whoever made it can invite them back.",
+              : reason === "invite_cap"
+                ? `They haven't accepted your friend request yet, and ${KEPT_INVITES_MAX} invites are already waiting for them. You can invite them to more once they accept.`
+                : "They were removed from this event, so only whoever made it can invite them back.",
           );
         }
       }
@@ -717,6 +725,12 @@ async function push(
     if (noRoute) {
       failed = describe(error);
       friendsHeld = true;
+      continue;
+    }
+    // Nothing waits on an invite, so the drain carries on past one kept for
+    // later. A failure all the same, so the next attempt is spaced out.
+    if (notYet) {
+      failed = describe(error);
       continue;
     }
     return { count, failed: describe(error), stopped: "unreachable", refused };
