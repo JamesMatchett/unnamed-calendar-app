@@ -153,6 +153,44 @@ const ONE_OFF_PREFIX = "ONE";
 export const newOneOffCalendarId = (): CalendarId =>
   `${ONE_OFF_PREFIX}${ulid()}` as CalendarId;
 
+/**
+ * How many things, events and calendars together, one person may ask another
+ * to while the two are not friends and the other does not take invites from
+ * anybody (decision 57).
+ *
+ * Those invites are kept and not shown, so nothing else stops them piling up
+ * behind a friend request, and the number beside the request is the one
+ * thing the person is told. It is a count of what was asked, not of what is
+ * still waiting, and starts again when the two become friends. Five is
+ * enough for somebody planning in earnest with a person they have just
+ * added. Here because the server enforces it and the phone says it.
+ */
+export const KEPT_INVITES_MAX = 5;
+
+/**
+ * Whether an id has the shape of one this app mints.
+ *
+ * The phone makes the ids of calendars and events, so the server is handed
+ * whatever a client chooses to send, and other people's phones are sent
+ * those ids and put them in the paths of their own requests. An id holding a
+ * slash, dots or a question mark would send such a request somewhere else,
+ * and one long enough would not fit in a key built from it. Every id this
+ * app has ever minted is capital letters and digits and about this long (a
+ * ULID, or one behind a three-letter prefix).
+ *
+ * So a calendar or an event is not made with any other. And because rows
+ * made before that was checked may be there, it is checked again at each
+ * place an id is handed to somebody OUTSIDE the calendar, who has had no
+ * chance to see what they are joining: an invite by name, the calendar's
+ * link, and the event of a one-off.
+ */
+export const isMintedId = (id: unknown): id is string =>
+  typeof id === "string" && /^[0-9A-Z]{20,32}$/.test(id);
+
+/** Whether a calendar id is one somebody may be asked to (isMintedId). */
+export const isAskableCalendarId = (calendarId: unknown): calendarId is CalendarId =>
+  isMintedId(calendarId);
+
 export const isOneOffCalendarId = (calendarId: string): boolean =>
   calendarId.startsWith(ONE_OFF_PREFIX);
 

@@ -280,11 +280,56 @@ This is the one large piece of code between here and a useful test.
           through `putProfile`, and "Let anyone invite me" in the phone's Settings.
           Off unless turned on. **Nothing reads it yet**, so the switch says "Soon
           only your friends will be able to invite you". **Not seen on a device.**
-    - [ ] 4. `inviteByHandle` refuses with a 403 unless the two are friends
-          (`areFriends`) or the person asked has the setting on. Take "soon" out of
-          the switch's wording in Settings in the same change. **Do not merge this
-          before a build with 2 is on the phones and friends have been made again on
-          the server**, or every invite from an older build is refused.
+    - [x] 4. The rule (decision 57, 7 December), as you changed it that day. A
+          friend, or somebody with the setting on, is asked and shown the invite.
+          Somebody you have asked to be friends is asked too, and the invite is kept:
+          they see only "Invited you to 2 events and 1 calendar" beside your request,
+          and the invites themselves once they accept. Anybody else is refused, and the
+          phone says "&sam only takes invites from friends." Two limits: five things
+          asked of one person while you are not friends, and twenty asks of people who
+          are not friends in an hour (you confirmed twenty). Seven independent
+          reviews; the second and third are why each asker now has an invite of their
+          own and why the five is a tally of what the asker did, not a count of what
+          is waiting, the fourth is why the number on a request counts that tally
+          and why a no removes only what you were shown, and the fifth is why a
+          membership counts the times its person has been let in (a slow yes or a
+          slow approval could still put back somebody removed) and why ids are now
+          checked where calendars and events are made, and the sixth is why an
+          approval says which request it answers and an ask says whether it knew of
+          a removal (an owner's own late request could still bring back somebody
+          removed) and the seventh is why an owner's invite to somebody removed
+          says which removal it knew of and is checked when it is used, not tidied
+          away after (it could be said yes to in the moment before)
+          (Architecture §7.3 says what each found). **The seventh review's
+          fixes have been reviewed by nobody.**
+          **Yours to overrule:** the five does not come back when an
+          event is called off or left, only when the two become friends; invites you
+          were shown as a friend come back, uncounted, if you become friends again;
+          saying no to an event does not stop somebody whose request you accept
+          later from showing it to you again; and switching on "Let anyone invite
+          me" shows you every kept invite in full while the requests behind them
+          are still unanswered; and removing somebody who had already left a
+          moment before now marks them removed, so only you can ask them back
+          (it used to be recorded as done and mark nothing). **Not seen on a device.** **Merged on your word on 7 December,
+          with a build to follow. Until a build with 2 and this in it is on a
+          phone**, that phone cannot send a friend
+          request, so every invite it sends is refused, with the wrong reason ("They
+          were removed from this event"). And invites already waiting stop being shown
+          until the two people are friends on the server; they are kept, not deleted.
+    - [x] 5. Asking a named person to a calendar (decision 58, 7 December, in the same
+          pull request as 4). "Invite" beside a name used to write a row on one phone
+          and reach nobody. Now it is the calendar's link addressed to one person:
+          only whoever may share the link may ask, and saying yes goes through the
+          calendar's approval, so where an owner approves the button is "Ask to join".
+          **Yours to overrule:** approval still applies to somebody asked by name
+          (§7.1's "no exceptions"). **Not seen on a device.** Found on the way, not
+          fixed: a setting changed before a new calendar has synced is never sent, so
+          the server keeps approval on whatever the phone shows; nothing limits the
+          length of an event's text, which is what lets a calendar be made slow to
+          count; and when the phone no longer has the row for somebody whose invite
+          is refused, the name goes from "Invited" with nothing said. (The server
+          used to take any text as the id of a calendar or an event. It no longer
+          does: that was the fifth review's.)
   - [ ] **The person who asked never hears a no**, cannot withdraw one person's invite
         without removing the event, and a guest has no way to leave on the phone.
   - [ ] **Builds 1 to 5 draw a one-off calendar in the Calendars list**, as an ordinary
@@ -350,7 +395,9 @@ Found on the first phone run, 5 December:
       been pulled, so it was build 1's code again. Left out: the profile picture still stays on the phone
       that picked it (event photos are uploaded now, see below); pictures of a deleted calendar are not removed from the bucket; a
       replaced cover's copy stays in the phone's cache folder until iOS clears it.
-- [ ] **A deleted calendar's id can be used again once its META item has expired.** Found
+- [x] **A deleted calendar's id can be used again once its META item has expired.** Fixed
+      with decision 57's last fixes (7 December): a create is refused where anybody's
+      membership is under the id and no META is. What follows is how it was found. Found
       while reviewing the upload, not caused by it. `createCalendar` is a conditional put
       on META alone, and the 30-day TTL removes META while events, memberships and the
       change log stay in the partition. Whoever re-creates that id becomes owner of what
@@ -707,7 +754,7 @@ November 2026 (first item of T0).
 | Backend architecture | Settled — Architecture.md v0.2, 44 logged decisions |
 | Data model | Settled to the key-schema level; item attributes specified in §4.3 |
 | Sync and offline | **Built.** Change log, delta endpoint, mutation queue, client push/pull (§5) |
-| Invites, membership, roles | The invite link, joining and approval are on the API (§7.1 "As built", decision 49), with leaving and removal. A named person can be asked to a one-off event by handle (decision 50, on dev once its pull request merges). Inviting a named person to a calendar and changing roles are still local |
+| Invites, membership, roles | The invite link, joining and approval are on the API (§7.1 "As built", decision 49), with leaving and removal. A named person can be asked to a one-off event by handle (decision 50) if they are a friend of whoever asks, have been asked to be one, or let anyone invite them (decision 57), and so can a named person to a calendar, through the calendar's approval (decision 58); both on dev once their pull request merges. Changing roles is still local |
 | Event lifecycle and approvals | Designed (§8); create, edit, cancel, delete and RSVP are on the API, suggestions are still local |
 | App IA and key flows | Settled (§3.5) |
 | Festivals, promoters, SEO | Designed but **deferred past v1** (§6.4–6.6) |

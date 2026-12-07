@@ -6,7 +6,12 @@ import { Alert, Pressable, ScrollView, Text, View } from "react-native";
 import { PersonRowItem } from "@/components/PersonRowItem";
 import { SearchBar } from "@/components/SearchBar";
 import { Card, EmptyState, Muted } from "@/components/ui";
-import type { FriendGrants } from "@/db/repo";
+import {
+  type FriendGrants,
+  type PendingInviteRow,
+  isExampleCalendar,
+  keptInvitesLine,
+} from "@/db/repo";
 import {
   acceptFriendRequest,
   getProfile,
@@ -27,7 +32,12 @@ import {
 import { HANDLE_MIN } from "@calder/core";
 
 import { formatDateRange, formatDayShort, formatEventTime } from "@/lib/format";
-import { answerWaitingInvite, tellAnswer } from "@/lib/invites";
+import {
+  answerCalendarInvite,
+  answerWaitingInvite,
+  tellAnswer,
+  tellCalendarAnswer,
+} from "@/lib/invites";
 import { shareMyLink } from "@/lib/share";
 import { useQuery } from "@/lib/useQuery";
 import { radius, space, type, useTheme } from "@/theme";
@@ -57,6 +67,18 @@ export default function PeopleScreen() {
   const history = useQuery("people-notifs", () => listPeopleNotifications());
   const results = useQuery(`search:${query}`, () => searchPeople(query));
   const searching = query.trim().length > 0;
+
+  // An invite to a calendar is the server's to answer (decision 58). The
+  // example ones were never anywhere but this phone.
+  const answerCalendar = (inv: PendingInviteRow, accept: boolean): void => {
+    if (isExampleCalendar(inv.calendar_id)) {
+      answerInvite(inv.calendar_id, accept);
+      return;
+    }
+    void answerCalendarInvite(inv.calendar_id, accept).then((outcome) =>
+      tellCalendarAnswer(outcome, inv.calendar_name),
+    );
+  };
 
   // Search reads this phone, so it only finds people it has already met.
   // Anybody else is reached by their handle, which goes to the server as a
@@ -229,7 +251,7 @@ export default function PeopleScreen() {
 
                   <View style={{ flexDirection: "row", gap: space.sm }}>
                     <Pressable
-                      onPress={() => answerInvite(inv.calendar_id, true)}
+                      onPress={() => answerCalendar(inv, true)}
                       style={{
                         flex: 1,
                         alignItems: "center",
@@ -238,10 +260,12 @@ export default function PeopleScreen() {
                         backgroundColor: t.color.accentFill,
                       }}
                     >
-                      <Text style={{ ...type.label, color: t.color.onAccent }}>Join</Text>
+                      <Text style={{ ...type.label, color: t.color.onAccent }}>
+                        {inv.requires_approval === 1 ? "Ask to join" : "Join"}
+                      </Text>
                     </Pressable>
                     <Pressable
-                      onPress={() => answerInvite(inv.calendar_id, false)}
+                      onPress={() => answerCalendar(inv, false)}
                       style={{
                         paddingHorizontal: space.xl,
                         paddingVertical: space.md,
@@ -382,6 +406,10 @@ export default function PeopleScreen() {
                   key={p.user_id}
                   person={p}
                   onPress={() => openPerson(p.user_id)}
+                  // What they have asked me to is kept until I say yes, and
+                  // this is the one place it is mentioned: how many, not what.
+                  context={keptInvitesLine(p.invited_events, p.invited_calendars) ?? undefined}
+                  contextTone="notice"
                   actions={[
                     {
                       label: "Accept",

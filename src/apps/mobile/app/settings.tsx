@@ -155,7 +155,7 @@ export default function SettingsScreen() {
             </Text>
             <ToggleRow
               label="Let anyone invite me"
-              hint="Soon only your friends will be able to invite you to an event. Turn this on to keep taking invites from anybody who knows your handle."
+              hint="Only your friends can invite you to an event. Turn this on to take invites from anybody who knows your handle."
               value={anyoneMayInvite}
               onChange={(next) => setOpenInvites(next)}
             />

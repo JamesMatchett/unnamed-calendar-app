@@ -11,6 +11,7 @@ import {
   acceptFriendRequest,
   friendProfile,
   inviteUser,
+  keptInvitesLine,
   myPrivateCalendarsWithout,
   removeFriend,
   sendFriendRequest,
@@ -155,6 +156,13 @@ export default function PersonScreen() {
             <Text style={{ ...type.body, color: t.color.text }}>
               {person.display_name} asked to connect.
             </Text>
+            {keptInvitesLine(person.invited_events, person.invited_calendars) === null ? null : (
+              <Muted>
+                {keptInvitesLine(person.invited_events, person.invited_calendars)}. You'll see{" "}
+                {(person.invited_events ?? 0) + (person.invited_calendars ?? 0) === 1 ? "it" : "them"}{" "}
+                once you accept.
+              </Muted>
+            )}
             <View style={{ flexDirection: "row", gap: space.md }}>
               <Pressable
                 onPress={() => acceptFriendRequest(userId)}

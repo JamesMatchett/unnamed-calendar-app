@@ -3,8 +3,9 @@
  *
  * Until this existed a friend request never left the phone that made it, so
  * the server could not tell a friend from a stranger and could not be asked
- * to. Nothing reads a friendship yet; `areFriends` is here for the rule on
- * who may invite whom, which is the next change.
+ * to. One rule reads a friendship: who may be asked to a one-off event, and
+ * when they are shown the invite (invites.ts, decision 57). It asks `between`
+ * and `areFriends`.
  *
  * WHAT IS KEPT. For each pair, at most one item on each side, in the
  * partition of the person whose side it is, and a list entry for a request:
@@ -169,20 +170,40 @@ const sayYes = (
 };
 
 /**
- * Whether two people are friends: each holds a side naming the other.
+ * What there is between two people, as `a` stands to `b`.
+ *
+ *   "friends"  each holds a side naming the other.
+ *   "asked"    `a` holds one and `b` does not: `a` has asked, and `b` has not
+ *              said yes. Whether `b` has seen the request, left it, or
+ *              ignored it for good is not told apart here, on purpose:
+ *              anything `a` could do that turned on the difference would
+ *              tell `a` they had been ignored.
+ *   "none"     `a` holds no side. That `b` may have asked `a` is not `a`
+ *              having said anything.
  *
  * This is the question any rule about friends must ask. The lists a person
- * is shown are drawn from it too, and are not a second answer.
+ * is shown are drawn from the same two items, and are not a second answer.
  */
+export async function between(
+  table: string,
+  a: UserId,
+  b: UserId,
+  db: DynamoDBDocumentClient = client(),
+): Promise<"friends" | "asked" | "none"> {
+  if (a === b) return "none";
+  const [ours, theirs] = await Promise.all([side(table, a, b, db), side(table, b, a, db)]);
+  if (ours === undefined) return "none";
+  return theirs === undefined ? "asked" : "friends";
+}
+
+/** Whether two people are friends: each holds a side naming the other. */
 export async function areFriends(
   table: string,
   a: UserId,
   b: UserId,
   db: DynamoDBDocumentClient = client(),
 ): Promise<boolean> {
-  if (a === b) return false;
-  const [ours, theirs] = await Promise.all([side(table, a, b, db), side(table, b, a, db)]);
-  return ours !== undefined && theirs !== undefined;
+  return (await between(table, a, b, db)) === "friends";
 }
 
 /**
@@ -208,7 +229,14 @@ const withdrawRequest = (
     ),
   );
 
-/** The two are friends, so any request between them is moot, ignored or not. */
+/**
+ * The two are friends, so any request between them is moot, ignored or not.
+ *
+ * So is what either asked the other to while they were not (decision 57):
+ * that tally caps the invites kept behind an unanswered request, and there
+ * is no longer one. Left behind, it would be counted against a new request
+ * if the friendship ever ended.
+ */
 const clearRequests = (
   table: string,
   a: UserId,
@@ -218,6 +246,8 @@ const clearRequests = (
   Promise.all([
     db.send(new DeleteCommand({ TableName: table, Key: requestKey(a, b) })),
     db.send(new DeleteCommand({ TableName: table, Key: requestKey(b, a) })),
+    db.send(new DeleteCommand({ TableName: table, Key: { PK: userPk(a), SK: SK.inviteTally(b) } })),
+    db.send(new DeleteCommand({ TableName: table, Key: { PK: userPk(b), SK: SK.inviteTally(a) } })),
   ]);
 
 /**

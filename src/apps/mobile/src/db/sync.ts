@@ -9,7 +9,7 @@ import type {
 
 import { Alert } from "react-native";
 
-import { isDeviceOnlyCover, looksLikePictureRef } from "@calder/core";
+import { KEPT_INVITES_MAX, isDeviceOnlyCover, isOneOffCalendarId, looksLikePictureRef } from "@calder/core";
 
 import { call, profile, type ApiFailure, type Method } from "@/lib/api";
 import { idToken, uidFromToken } from "@/lib/auth";
@@ -19,6 +19,7 @@ import { applyCalendar, applyChanges, applyItem, applyMembership } from "./apply
 import { getDb, notifyChanged } from "./client";
 import {
   type ServerFriends,
+  type WaitingCalendarInvite,
   type WaitingInvite,
   adoptAsked,
   adoptOpenInvites,
@@ -28,6 +29,7 @@ import {
   knownIdentity,
   queuePhoneOnlyRequests,
   replaceFriends,
+  replaceCalendarInvites,
   replaceWaitingInvites,
   setEventPhotoRef,
   setOpenInvites,
@@ -522,6 +524,9 @@ const saidNotFound = (error: ApiFailure): boolean => {
  *     Asking needs a handle on the account, and that write may be the one
  *     that claims it: sent first, a request would be refused and dropped.
  *
+ * An invite to a one-off event that comes after a friend write held back in
+ * either way is held back with it, because being friends is what lets it in.
+ *
  * A friend request is counted as attempted from the moment it is sent, and
  * uncounted when the answer shows it was not acted on. That count is how a
  * cancel knows whether the request may be out there (removeFriend).
@@ -554,6 +559,13 @@ async function push(
       friendsHeld ||= profileQueued();
       if (friendsHeld) continue;
     }
+    // An invite to a one-off event waits with them. Whether the server takes
+    // it can turn on a friend write ahead of it in the queue: the accept that
+    // makes the two of us friends (decision 57). Held back above, that accept
+    // has not been sent, and the invite sent now would be refused as a
+    // stranger's and dropped, with an alert saying so about somebody this
+    // phone draws as a friend. It goes in the drain that sends the accept.
+    if (friendsHeld && askedPath(row.path) !== null) continue;
     const asking = friendAskPath(row.path) !== null;
 
     let body: unknown;
@@ -608,8 +620,13 @@ async function push(
 
     const noRoute =
       isFriendWrite(row) && error.kind === "status" && error.status === 404 && !saidNotFound(error);
+    // An invite refused for now: too many people who are not friends asked
+    // in the hour (decision 57). It is kept and sent again later, which a
+    // 4xx otherwise never is.
+    const notYet =
+      askedPath(row.path) !== null && error.kind === "status" && error.status === 429;
 
-    if (error.kind === "status" && error.status >= 400 && error.status < 500 && !noRoute) {
+    if (error.kind === "status" && error.status >= 400 && error.status < 500 && !noRoute && !notYet) {
       if (__DEV__) console.warn(`[sync] dropped ${row.method} ${row.path}: ${describe(error)}`);
       if (row.path === PROFILE_PATH && error.status === 409) {
         // Kept until handleRefused knows what the account does hold.
@@ -646,12 +663,57 @@ async function push(
             `Nobody on Cal&der has the handle &${asked.handle} yet. Ask them for their code again once they've set one.`,
           );
         }
-        // A 403 is a guest asking back somebody the event's maker removed
-        // (decision 53). Said plainly, or the name just vanishes.
-        if (name !== null && error.status === 403) {
+        // A 409 with this word is a handle that is somebody else's now.
+        // The ask said who was meant (ask in repo.ts), so nobody was asked.
+        const why = (error.body as { reason?: unknown } | undefined)?.reason;
+        if (name !== null && error.status === 409 && why === "handle_moved") {
           Alert.alert(
             `${name} wasn't invited`,
-            "They were removed from this event, so only whoever made it can invite them back.",
+            `&${asked.handle} isn't their handle any more. Ask them for their new one, then add them again.`,
+          );
+        }
+        // Or the person was removed between my asking and the ask arriving.
+        // An ask made before a removal does not undo it (ask in repo.ts).
+        if (name !== null && error.status === 409 && why === "removed_since") {
+          Alert.alert(
+            `${name} wasn't invited`,
+            "They were removed after you invited them. Invite them again if you still want them there.",
+          );
+        }
+        // A 403 is one of a few things, and the server says which. Somebody
+        // I have not asked to be friends who does not take invites from
+        // everybody (decision 57), in the words the owner chose: the handle
+        // I typed, and nothing about them that the server did not say.
+        // Somebody who has not answered my request and already has as many
+        // invites waiting as are kept for one person. Or a guest asking back
+        // somebody the event's maker removed (decision 53). Said plainly
+        // each time, or the name just vanishes.
+        //
+        // The removal is said only when it is known to be one: by its word,
+        // or, from a server older than the word, by being the API's own 403
+        // with none, which on this route was only ever the removal. A 403
+        // from anything in front of the API says nothing about anybody, and
+        // must not be read as "they were removed".
+        if (name !== null && error.status === 403) {
+          const answer = error.body as { reason?: unknown; error?: unknown } | undefined;
+          const reason = answer?.reason;
+          const removed =
+            reason === "removed" || (reason === undefined && answer?.error === "forbidden");
+          // And for a calendar (decision 58), not being somebody who may
+          // invite to it at all.
+          Alert.alert(
+            `${name} wasn't invited`,
+            reason === "friends_only"
+              ? `&${asked.handle} only takes invites from friends.`
+              : reason === "invite_cap"
+                ? `They haven't accepted your friend request yet, and you've already invited them to ${KEPT_INVITES_MAX} things. You can invite them to more once they accept.`
+                : reason === "owners_only"
+                  ? "Only an owner can invite people to this calendar."
+                  : !removed
+                    ? "Cal&der wouldn't send that invite. Try again later."
+                    : isOneOffCalendarId(asked.calendarId)
+                      ? "They were removed from this event, so only whoever made it can invite them back."
+                      : "They were removed from this calendar, so only an owner can invite them back.",
           );
         }
       }
@@ -699,6 +761,12 @@ async function push(
     if (noRoute) {
       failed = describe(error);
       friendsHeld = true;
+      continue;
+    }
+    // Nothing waits on an invite, so the drain carries on past one kept for
+    // later. A failure all the same, so the next attempt is spaced out.
+    if (notYet) {
+      failed = describe(error);
       continue;
     }
     return { count, failed: describe(error), stopped: "unreachable", refused };
@@ -872,12 +940,15 @@ async function pull(
  * covers being offline and a server that does not have the route yet.
  */
 async function pullInvites(token: string): Promise<void> {
-  const waiting = await call<{ invites: WaitingInvite[] }>({
+  const waiting = await call<{ invites: WaitingInvite[]; calendars?: WaitingCalendarInvite[] }>({
     method: "GET",
     path: "/v1/me/invites",
     token,
   });
   if (waiting.ok && Array.isArray(waiting.value.invites)) replaceWaitingInvites(waiting.value.invites);
+  // Calendars are beside them (decision 58). A server from before that sends
+  // none, and what the phone holds is then left as it is.
+  if (waiting.ok && Array.isArray(waiting.value.calendars)) replaceCalendarInvites(waiting.value.calendars);
 }
 
 /**

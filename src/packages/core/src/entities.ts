@@ -51,6 +51,8 @@ export type EntityType =
   | "joinRequest"
   | "friend"
   | "friendRequest"
+  | "inviteLimit"
+  | "inviteTally"
   | "notification"
   | "festival"
   | "festivalSession"
@@ -204,6 +206,13 @@ export interface MembershipItem extends BaseItem {
   /** Denormalised so departed and deleted users still render (§8.4, §8.5). */
   readonly displayName: string;
   readonly joinedAt: Instant;
+  /**
+   * How many times they have been let in, by any way in. Absent on a record
+   * from before it was counted, and for whoever made the calendar. A write
+   * that lets somebody in is made only if this is what its caller read, so
+   * one that was slow to arrive cannot undo a removal made since (`admit`).
+   */
+  readonly admissions?: number;
   readonly leftAt?: Instant;
   readonly removedAt?: Instant;
   /**
@@ -420,6 +429,14 @@ export interface PendingInviteItem extends BaseItem {
   readonly invitedAt: Instant;
   /** Present only on the known-user form; the email form is keyed by hash. */
   readonly userId?: UserId;
+  /**
+   * On an owner's invite to somebody who had been removed: the person's count
+   * of admissions as the ask read it. It is what makes the invite an ask
+   * BACK, made knowing of that removal, and it is checked when the invite is
+   * used: an invite without it, or with another number, is not what lets
+   * somebody removed back in (`standing` in the API's invites).
+   */
+  readonly askedBack?: number;
 }
 
 /**
@@ -445,6 +462,39 @@ export interface FriendItem extends BaseItem {
    */
   readonly handle: string | null;
   readonly displayName: string;
+}
+
+/**
+ * The count behind the limit on asking people who are not friends to events.
+ * `PK = USER#{userId}, SK = LIMIT#INVITES`.
+ *
+ * One item for each person who has ever asked a non-friend. It holds the
+ * hour it is counting and nothing about whom was asked.
+ */
+export interface InviteLimitItem extends BaseItem {
+  readonly entityType: "inviteLimit";
+  readonly userId: UserId;
+  /** The hour being counted, UTC, as the first 13 characters of an instant. */
+  readonly hour: string;
+  readonly asked: number;
+}
+
+/**
+ * What one person has asked another to while not their friend.
+ * `PK = USER#{userId}, SK = ASKED#{otherId}` (decision 57).
+ *
+ * The cap on invites kept behind a friend request is counted from this and
+ * from nothing else. It is the asker's own record of their own asking, and
+ * it only grows: an invite the other person declines, or that somebody else
+ * withdraws, leaves it as it was, so a refusal at the cap says nothing about
+ * what became of any invite. It goes when the two become friends.
+ */
+export interface InviteTallyItem extends BaseItem {
+  readonly entityType: "inviteTally";
+  readonly userId: UserId;
+  readonly otherId: UserId;
+  /** Calendar ids: one-off events' and ordinary calendars' alike. */
+  readonly calendars: Set<string>;
 }
 
 /**

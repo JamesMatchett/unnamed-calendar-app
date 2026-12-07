@@ -557,11 +557,13 @@ One table, `uca-main`, on-demand, PITR on, Streams on (`NEW_AND_OLD_IMAGES`), on
 | IdP identity mapping | `IDENTITY#{sub}` | `META` | — | — |
 | Handle claim | `HANDLE#{handle}` | `META` | — | — |
 | Notification | `USER#{uid}` | `NOTIF#{ts}#{nid}` | — | — |
-| Pending invite (known user) | `USER#{uid}` | `PENDINV#{cid}` | — | — |
+| Pending invite (known user; `askedBack` on an owner's ask back, §7.3) | `USER#{uid}` | `PENDINV#{cid}#{askerUid}` (before decision 57: `PENDINV#{cid}`, still read) | — | — |
 | Pending invite (not yet signed up) | `PENDING#{sha256(email)}` | `INV#{cid}` | — | — |
 | Join request | `CAL#{cid}` | `JOINREQ#{uid}` | `USER#{uid}` | `JOINREQ#{cid}` |
 | Friend, one side (§7.3) | `USER#{uid}` | `FRIEND#{otherUid}` | — | — |
 | Friend request waiting | `USER#{uid}` | `FRIENDREQ#{fromUid}` | — | — |
+| Invites to non-friends this hour (§7.3) | `USER#{uid}` | `LIMIT#INVITES` | — | — |
+| What I have asked a non-friend to (§7.3) | `USER#{uid}` | `ASKED#{otherUid}` | — | — |
 | Festival | `FEST#{fid}` | `META` | — | — |
 | Festival session | `FEST#{fid}` | `SESS#{sid}` | — | — |
 
@@ -697,6 +699,24 @@ homeTab: 'agenda' | 'calendars'              # user-selectable, defaults to 'age
 lastReadNotifAt                              # drives the inbox badge, §7.3
 ```
 
+**Invites to non-friends this hour** — `PK=USER#{uid}, SK=LIMIT#INVITES` (decision 57)
+
+```
+hour                                         # the hour being counted, UTC: "2026-12-07T14"
+asked                                        # how many non-friends this person asked to events in it
+```
+
+**What I have asked a non-friend to** — `PK=USER#{uid}, SK=ASKED#{otherUid}` (decision 57)
+
+```
+calendars                                    # string set: the calendar ids I asked them to while we were not friends
+```
+
+At most five (`KEPT_INVITES_MAX`). It only grows, and is deleted when the two become friends.
+
+One item for each person who has ever asked a non-friend, written over when the hour
+changes. Nothing about whom was asked.
+
 **Membership** additionally carries `invitedBy` and `viaInviteToken`, so an owner rotating a
 leaked link can see exactly who arrived through it, plus the `role` / `status` fields in §4.5.
 It also carries a denormalised `displayName`, because departed members must still resolve to
@@ -736,7 +756,7 @@ Two notes on `lastUpdatedBy` and `allowSuggestions`:
 | 15 | Invites waiting for me at first sign-in | `Query PK=PENDING#{sha256(email)}` then claim into memberships |
 | 16 | Join requests awaiting my approval | `Query PK=CAL#{cid}, SK begins_with JOINREQ#` |
 | 17 | All recurring series in a calendar | `Query GSI1 PK=CAL#{cid}, SK begins_with SERIES#` |
-| 18 | One-off events I have been asked to | `Query PK=USER#{uid}, SK begins_with PENDINV#`, then for each one the calendar's `META`, the asker's `MEMBER#` and the calendar's first events, to drop any that no longer stands (§7.1, decision 50) |
+| 18 | One-off events and calendars I have been asked to | `Query PK=USER#{uid}, SK begins_with PENDINV#` (several for one calendar when several people asked), then for each one the calendar's `META`, the asker's `MEMBER#` and, for a one-off, the calendar's first events, to drop any that no longer stands (§7.1, decisions 50 and 58). Before those, for each asker, my `FRIEND#` side for them and theirs for me, and my `PROFILE` if we are not friends, to leave out any that has not reached me (§7.3, decision 57) |
 | 19 | My friends, and the requests I have sent | `Query PK=USER#{uid}, SK begins_with FRIEND#`, then pattern 21 for each, and a `GetItem` of the profile of those who are friends (§7.3, decision 54). The prefix ends in `#`, so it does not also read pattern 20 |
 | 20 | Friend requests waiting for me | `Query PK=USER#{uid}, SK begins_with FRIENDREQ#`, leaving out the ignored |
 | 21 | Are these two people friends? | `GetItem` of each one's `FRIEND#` item for the other. Both must be there |
@@ -779,9 +799,10 @@ SK = MEMBER#{uid}
 GSI1PK = USER#{uid}
 GSI1SK = CAL#{cid}
 
-attributes: role: 'owner' | 'member'          # multiple owners allowed, §8.3
+attributes: role: 'owner' | 'member'          # multiple owners allowed, §8.3 (no route makes a second yet)
             status: 'active' | 'left' | 'removed'
             joinedAt, leftAt?, removedAt?
+            admissions?: number              # times let in; what `admit` checks, §7.3
             wasRemoved: bool                 # persists across rejoin, §8.4
             invitedBy, viaInviteToken
             lastSeenSeq, notifyMuted, displayName
@@ -1436,10 +1457,12 @@ nothing either. The only way in is to be asked.
 claim (`HANDLE#{handle}`) names a user, and the claim is believed only if that user's
 profile still says that handle. The invite is `USER#{inviteeId}` / `PENDINV#{calendarId}`,
 the key §4.2 already set aside, written under a condition so the first asking stands.
+(Since decision 57 each asker has an invite of their own, `PENDINV#{calendarId}#{askerId}`:
+§7.3 says why.)
 
 | Route | Who | What |
 |---|---|---|
-| `PUT /v1/calendars/{id}/invited/{handle}` | anybody in the one-off event: its maker, or a guest who has said yes (decision 53) | Asks whoever holds the handle. Answers with their user id and name, and whether they are now invited or already in. 404 for a handle nobody holds, 409 for your own, 409 for any calendar that is not a one-off, and 403 for a guest asking back somebody the maker removed |
+| `PUT /v1/calendars/{id}/invited/{handle}` | anybody in the one-off event: its maker, or a guest who has said yes (decision 53) | Asks whoever holds the handle. Answers with their user id and name, and whether they are now invited or already in. 404 for a handle nobody holds, 409 for your own, 409 for any calendar that is not a one-off (until decision 58, below, which takes an ordinary calendar), and 403 for a guest asking back somebody the maker removed. Since decision 57 (§7.3) also 403 for somebody who may not be asked, and 429 |
 | `GET /v1/me/invites` | anybody signed in | The one-off events the caller has been asked to and may still accept: title, time, place and who asked. Soonest first |
 | `PUT /v1/me/invites/{id}` | the person asked | Accepts. Ends in `admit`, so the same refusals and the same member-never-owner rule as a link |
 | `DELETE /v1/me/invites/{id}` | the person asked | Declines, by deleting their own invite. Always answers the same, invite or no invite |
@@ -1448,13 +1471,14 @@ the key §4.2 already set aside, written under a condition so the first asking s
 calendar is a one-off and active, the person who asked is still in it, and it holds an
 event that has not been cancelled. (Until decision 53 the asker had to be its owner.) Listing and accepting both check this at the moment of
 asking, so cancelling or deleting the event withdraws every invite to it with no further
-write, and an invite item written by any other means (to an ordinary calendar, to a
-person's own plans, or in the name of somebody who is not in the event) lets nobody
-in. A refusal to accept is the same bare 404 whatever the reason.
+write, and an invite item written by any other means (to a person's own plans, or in
+the name of somebody who is not in the event) lets nobody in. (So did one to an
+ordinary calendar, until decision 58 made that a real invite with rules of its own.)
+A refusal to accept is the same bare 404 whatever the reason.
 
 *Approval is not asked for twice.* `joinNeedsApproval` is not consulted on accept: being
 named by somebody in the event is the approval, which the maker allowed by making a
-one-off event. Removing a member deletes any invite still waiting under their id, for the
+one-off event. (An ordinary calendar does consult it: decision 58.) Removing a member deletes any invite still waiting under their id, for the
 reason a join request is deleted (above), and only the maker can ask that person back
 (below).
 
@@ -1506,12 +1530,16 @@ being a way round the maker:
 - *Only the maker asks back somebody who was removed.* Accepting skips approval, so a
   guest naming a removed person again would undo the removal without the maker. The ask
   is a 403 for a guest when the person's membership carries `wasRemoved`, and `standing`
-  refuses such an invite too, so it holds whatever order things happened in. Somebody who
-  left of their own accord can be asked back by anybody in the event.
-- *A dead invite does not block a new one.* The invite is written under a condition so
-  the first asking stands. One that no longer counts for who made it (they left, or a
-  guest's to a removed person) is replaced, under a condition that it is still that
-  invite. Otherwise the person could never be asked again.
+  refuses such an invite too, so it holds whatever order things happened in. Since
+  decision 57 the maker's own invite has to be an ask BACK as well, made knowing of the
+  removal (§7.3, "An ask back is checked where it is used"). Somebody who left of their
+  own accord can be asked back by anybody in the event, unless the maker's removal of
+  them arrived after they had gone (§8.4).
+- *A dead invite does not block a new one.* As first built there was one invite for
+  each person and event, and one that no longer counted for who made it (they left,
+  or a guest's to a removed person) was replaced by the next asking. Since decision
+  57 each asker's invite is their own, so there is nothing to replace: a dead one is
+  simply not counted.
 
 On the phone the event's screen has "Invite someone" under Invited for everybody in the
 event, which opens the same list of people the event was made from, and "Leave this
@@ -1527,11 +1555,10 @@ first version on my advice, not yet confirmed by the owner.
 
 *Left out of this slice, on purpose:*
 
-- **Anybody with a handle can be asked, by anybody in the event.** What a stranger gains
-  is an invite in somebody's People list carrying a title, a time, a place and the
-  asker's name: no membership, nothing read. Friendship reached the server with decision
-  54 (§7.3), so this can now be narrowed, and the rule the owner chose is written there.
-  It is not yet applied.
+- **Anybody with a handle could be asked, by anybody in the event.** What a stranger
+  gained was an invite in somebody's People list carrying a title, a time, a place and
+  the asker's name: no membership, nothing read. Narrowed in December 2026 to a friend,
+  or somebody who lets anyone invite them (decision 57, §7.3).
 - **The asker never hears a no.** Declining deletes the invite and writes nothing the
   asker's phone is sent. They see "Not answered yet" until the event passes.
 - **One person's invite cannot be withdrawn** on its own. Removing the event withdraws
@@ -1561,6 +1588,76 @@ belonging to people who never joined.
 Known limitation: Apple's Hide My Email issues a per-app relay address, so an
 email-addressed invite will not match unless the inviter knows the address that user
 actually signed up with. §7.2 is the answer to that.
+
+**As built, December 2026 (decision 58): asking a named person to a calendar.** The
+owner's line for a friend request was "they have invited you to x events and y
+calendars", and asked on 7 December for the calendars to be real. Until then "Invite"
+beside a person's name, on a calendar's settings, on a person's page and when making a
+calendar with somebody, wrote a row on one phone and reached nobody.
+
+An invite by name to an ordinary calendar is the calendar's link, addressed to one
+person. That one sentence is the design, and each rule follows from it:
+
+- *Only whoever may hand out the link may ask.* `canInvite`: an owner, or any member
+  when `allowMemberInvites` is on. Anybody else is a 403 with the reason
+  "owners_only". (A one-off event is different, and anybody in it may ask: decision
+  53.)
+- *Saying yes is using the link.* It goes through `joinNeedsApproval` like every other
+  way in. Where the calendar asks for approval, the answer is a join request for an
+  owner to answer (`askAtTheDoor`, the one function a link's request is written by),
+  the invite is used up, and the route answers `{ "outcome": "requested" }`. Where it
+  does not, the person is in through `admit`, as a member and never an owner. This is
+  the confirmation at the door that §7.1 says has no exceptions, and it is why a
+  member who may invite cannot use an invite to bring in somebody an owner would have
+  turned away.
+- *An invite goes with its maker.* It stands only while whoever made it is an active
+  member who may still invite (`standing`), so turning `allowMemberInvites` off, or
+  removing the member, withdraws theirs with no write.
+- *Somebody who was removed is asked back by an owner only*, and still waits at the
+  door if the calendar asks for approval.
+- *Who may be asked at all* is decision 57 (§7.3) unchanged: a friend, somebody who
+  takes invites from anybody, or somebody the asker has asked to be friends, whose
+  invite is kept. The two limits count calendars with events.
+- *A person's own plans takes no invite*: a 409 to ask, and an invite item naming one
+  is worth nothing.
+
+The routes are the one-off event's (the table under decision 50), with three
+differences. `PUT /v1/calendars/{id}/invited/{handle}` takes an ordinary calendar.
+`GET /v1/me/invites` answers `{ invites, calendars }`: `calendars` is what the link's
+preview shows and no more (name, mode, dates, how many members and events, who asked,
+when, and whether an owner approves), newest first. A calendar they have already
+asked to join, whose owner has not answered, is left out while saying yes would only
+bring them to the same door: another person's invite to it is not a second thing to
+answer. It is listed where yes would let them straight in (approval switched off since
+they asked), and again if the owner says no. And `PUT /v1/me/invites/{id}` may
+answer "requested". Asked again while the request waits, it says "requested" again,
+whatever else is or is not waiting for them unseen.
+No new route, so nothing to add to the API's route list.
+
+*On the phone.* The four places that said "Invite" now queue the ask, after everything
+already queued for that calendar, so a calendar made with somebody is sent before the
+invite to it. People draws the invites waiting for me from the server's list
+(`pending_invites`, replaced whole at each sync, the example rows left alone), with
+"Join" or, where an owner approves, "Ask to join", and says "Asked to join. An owner
+of Lisbon will let you in." when that is the answer. The example calendars and the
+example people are never sent.
+
+*Left, on purpose:*
+
+- **The asker is not told whether the person joined, asked to join, or said no.** The
+  membership or the join request reaches the calendar's members through its feed, and
+  a no reaches nobody.
+- **One person's invite cannot be withdrawn** on its own, as with a one-off event.
+- **Email invites and people who have not signed up** are still the design above and
+  not built: asking is by handle.
+- **A setting changed before a calendar's create has been sent is not sent.** The
+  phone folds the change into the queued create, and the server's create takes
+  neither `requireApproval` nor `allowMemberInvites`, so the calendar is made with
+  approval on and member invites off whatever the phone shows, until the setting is
+  changed again. This was so before this change; it shows here because approval
+  decides what "Join" does.
+- **No screen was seen running.** The data half was run off the phone against the
+  built API, as for decisions 55 to 57.
 
 ### 7.2 Connections, derived — the v1 mechanism
 
@@ -1615,8 +1712,8 @@ wasted.
 
 **As built on the server, December 2026 (decision 54).** `src/packages/api/src/friends.ts`.
 Asking, answering and removing are on the server. Search, suggestions and the `grants`
-attribute are not. The phone uses these routes since decision 55, below. Nothing on the
-server reads a friendship yet.
+attribute are not. The phone uses these routes since decision 55, below. One rule reads
+a friendship: who may be asked to a one-off event (decision 57, below).
 
 *Why now.* A one-off event lets anybody with a handle be asked by anybody (decision 50),
 because the server could not tell a friend from a stranger. The owner was asked on
@@ -1722,8 +1819,8 @@ Three things follow from those orders and are meant:
 
 *Left out of this slice, on purpose:*
 
-- **Nothing limits who may be asked to a one-off event yet.** `inviteByHandle` is
-  unchanged.
+- **Nothing limited who may be asked to a one-off event** in this change. Decision 57,
+  below, does.
 - **No blocking.** Ignoring stops one account asking twice. It does not stop a second
   account, and a person removed may ask again (once, if ignored).
 - **No limit on how many requests one account may have waiting**, beyond the API's
@@ -1869,24 +1966,25 @@ them, and saying outright that somebody has no account would be a guess.
   theirs with it. They can ask again.
 - **An invite to a one-off event can still go to whoever holds a stale handle.** The
   phone no longer merges the two people when the answer names somebody else, but the
-  invite has gone and one person's invite cannot be withdrawn. The rule to come, friends
-  only, narrows this to a friend whose handle changed since the last refresh.
+  invite has gone and one person's invite cannot be withdrawn. Since decision 57 it
+  is made only if whoever asked is that person's friend or has asked them to be, or
+  they let anyone invite them.
 - **"Request ready to send" is all a waiting request says.** Nothing tells a person who
   is signed out that it will not go until they sign in.
-- **Who may be asked to a one-off event is unchanged.** The sheet still offers people
-  whose answer to a friend request is awaited, as well as friends.
+- **Who may be asked to a one-off event was unchanged** by this. Decision 57, below,
+  is the rule, and under it the people whose answer to a friend request is awaited
+  are asked like anybody else, with the invite kept until they answer.
 
 **The setting, December 2026 (decision 56).** `openInvites` on the `PROFILE` item,
 through `PUT /v1/me/profile`, and a switch in the phone's Settings called "Let anyone
 invite me".
 
 This is the second half of the rule the owner chose (decision 54): friends can invite
-each other, and anybody else only if the person asked has turned this on. **Nothing
-reads it yet.** `inviteByHandle` is unchanged, so until the rule lands anybody can still
-invite anybody, whatever the switch says. The switch's wording is written to be true on
-both sides of that: "Soon only your friends will be able to invite you to an event. Turn
-this on to keep taking invites from anybody who knows your handle." It should lose its
-"soon" in the change that applies the rule.
+each other, and anybody else only if the person asked has turned this on. Nothing read
+it when it was made. `inviteByHandle` reads it since decision 57, below, and the switch,
+which said "Soon only your friends will be able to invite you" until then, now reads:
+"Only your friends can invite you to an event. Turn this on to take invites from anybody
+who knows your handle."
 
 *Off unless turned on.* Absent is off, and only exactly `true` reads as on, on the
 server and on the phone. The server takes it only as `true` or `false`: anything else
@@ -1898,9 +1996,9 @@ it.
 
 *It is the person's own and nobody else's to read.* It is on `ProfileView`, which only
 `GET` and `PUT /v1/me/profile` answer with, and those are always the caller's own. It is
-not on `Person`, which is everything a handle gives away. The rule to come will give it
-away in one place, on purpose: a refused invite says "&sam only takes invites from
-friends", which the owner chose.
+not on `Person`, which is everything a handle gives away. The rule (decision 57) gives
+it away in one place, on purpose: an invite refused to somebody who has not asked them
+to be friends says "&sam only takes invites from friends", which the owner chose.
 
 *On the phone it is a copy.* The switch is drawn from `meta`, and a change is queued in
 the profile write, merged with whatever name or handle is already waiting. The account's
@@ -1921,6 +2019,508 @@ account answers.
 *Left out:* nothing about the setting is in a feed or pushed. A phone that has Settings
 closed learns of a change made elsewhere at its next sign-in or its next visit to
 Settings, which is enough for a switch that is only drawn there.
+
+**Who may be asked, and when they see it, December 2026 (decision 57).**
+`inviteByHandle`, `reaching`, `reachedOf`, `keptInvites`, `keepPlace` and
+`spendNonFriendInvite` in `src/packages/api/src/invites.ts`.
+
+This is the rule for asking somebody by name, to a one-off event or to a calendar
+(decision 58, §7.1), and the last of the four changes it took (decisions 54 to 56 are
+the other three). Before it, one account could put an event's name and its own in front
+of any other, as often as it liked.
+
+The owner chose it in two steps. On 6 December 2026: friends can ask each other, and
+anybody else only if the person asked has switched on "Let anyone invite me". On
+7 December, before it was deployed: somebody you have asked to be friends is not
+refused. The invite is kept for them, they are not shown it until they accept, and
+until then the request says only how many events and calendars its sender has asked
+them to. The same day the owner asked for two limits, which are below.
+
+```text
+on(PUT /v1/calendars/{calendarId}/invited/{handle})
+  the calendar's id is not an id                   404
+  I am not in it                                   404
+  it is somebody's own plans                       409
+  it is a calendar and I may not hand out its link 403, reason "owners_only" (decision 58)
+  nobody holds the handle                          404
+  the handle is my own                             409
+  they are in it already                           200 "member", nothing written
+                                                   (409 "handle_moved" if I meant somebody else)
+  I meant a friend of mine, and it is not theirs   409, reason "handle_moved"
+  I have not asked them to be friends, and
+    they do not take invites from anybody          403, reason "friends_only"
+  I meant somebody else                            409, reason "handle_moved"; one of the hour's
+                                                   twenty unless they are my friend, and 429 past it
+  I am not its owner and an owner removed them     403, reason "removed" (decision 53)
+  they are removed, and I said I did not know      409, reason "removed_since"
+  we are not friends, and
+    they do not take invites from anybody, and
+      this would be the sixth thing I have asked
+      them to since we were last friends           403, reason "invite_cap"
+    I have asked non-friends 20 times this hour    429, reason "invite_rate"
+  otherwise                                        200 "invited"; my invite is written
+                                                   unless I have one there already
+  they were removed while this was on its way      409, reason "removed_since"; my invite is
+                                                   taken back
+
+an invite has reached somebody (they are shown it, and can say yes to it) when
+  whoever made it is their friend, or they take invites from anybody
+```
+
+*Three answers to "may I ask them".* A friend (`between` says "friends": each of the
+two holds a side naming the other) and somebody who takes invites from anybody are
+asked and shown it. Somebody I have asked to be friends ("asked": I hold a side and
+they do not) is asked, and the invite is kept. Anybody else is refused. Being asked BY
+somebody is not having asked them: a request waiting in my own list lets me invite
+nobody. The setting is the invited person's and is only exactly `true`; having it on
+oneself says nothing about whom one may ask.
+
+*Somebody asked is answered exactly as a friend is*, with nothing to say the invite is
+being kept. "Asked" covers a request that was left unanswered and one that was ignored
+for good, and the server does not tell those apart when it decides (`between` says
+why): an asker who was told "kept" in one case and something else in the other would
+learn they had been ignored.
+
+*Nothing marks an invite as kept.* Whether an invite has reached the person it is for
+is asked each time it is read (`reaching`), from the two friend sides and the setting,
+all read consistently. `GET /v1/me/invites` leaves out one that has not, and saying yes
+to one is the same 404 as for no invite at all. So accepting the friend request is
+what delivers every invite kept behind it, with nothing to write and nothing that can
+fall out of step with the friendship. It runs the other way too: an invite from
+somebody who stops being a friend is no longer shown or usable, and is back if they are
+friends again while the event still stands. Switching "Let anyone invite me" off hides
+the invites of people who are not friends in the same way.
+
+*Each asker's invite is their own.* The item is `USER#{invitee}` /
+`PENDINV#{calendarId}#{askerId}`, written under a condition so that asking twice
+writes once (an owner asking back somebody removed is the exception, and replaces
+their own: see "An ask back is checked where it is used"). Until this there was one invite for each person and event, and whose it
+was decided whether the person was shown it. A guest the person had not said yes to
+could ask first and leave a friend's asking with nothing to write; the first fix had
+the friend's replace it, and then a friend who left the event, or stopped being a
+friend, took with them an invite somebody else's asking would have delivered. No rule
+for whose invite the one item should be was right for everybody, so there is not one
+item. Nothing replaces anything, and an invite that has stopped counting is in
+nobody's way.
+
+- The person is shown an event or a calendar once, under the earliest invite to it
+  that has reached them and still stands (`reachedOf`).
+- Saying yes, saying no and leaving use up every invite to it that has REACHED the
+  person, whoever made each, and leave one that has not (`forgetReached`). One being
+  kept for a request they have not answered was never shown to them, so it is not
+  theirs to remove; if it went, the number beside that request would drop as they
+  answered, and they could find out what a stranger had asked them to by answering
+  one thing at a time and watching it. So a no is a no to everybody they have heard
+  from, and the same event can be put in front of them again by a request they accept
+  later.
+- Something they are in already is not listed, though an invite to it may be left
+  over for that reason.
+- An owner removing somebody deletes every invite they have to that calendar, shown
+  or not (`forgetInvites`, called from `removeMember`).
+- The key from before, `PENDINV#{calendarId}` with no asker, is not written any longer
+  and is still read, so nothing that was waiting on dev is lost.
+
+*What a request says.* `GET /v1/me/friends` gives each request waiting for me
+`invitedToEvents` and `invitedToCalendars`. Not which, when or where. The owner's
+wording was "they have invited you to x events and y calendars".
+
+What is counted is what the cap counts: the things in the sender's own tally (below)
+for which I still hold their invite and it would still be worth something
+(`standing`). Two things follow, and each was a fault before it was built this way.
+
+- *It is never more than five.* It used to count every invite its sender held, and
+  the cap is only taken for somebody who is not a friend and does not take invites
+  from anybody. Ask twelve times while she takes invites from anybody, or thirty as a
+  friend, and once she stops, or the friendship ends, her request said twelve or
+  thirty. Those invites were shown to her when they were made. They are hidden now
+  and come back with the friendship, as the owner agreed, and the request does not
+  promise them.
+- *No answer of mine to something I have not been shown moves it.* It used to leave
+  out a thing I was already shown, and to drop when I said no to an id. Now it does
+  not look at what I am shown, and my own answers do not remove what it counts
+  (above). It goes down when its sender calls the event off or leaves it. It is
+  nought for somebody who takes invites from anybody, whose invites are listed on
+  their own. That setting is the one thing of mine that does move it: switch it on
+  and the kept invites are shown to me in full, answer one, switch it off, and the
+  number is one fewer (left on purpose, below).
+
+*Two limits, both on asking somebody who is not a friend.*
+
+- **Five things asked of one person while the two are not friends**
+  (`KEPT_INVITES_MAX`, in core because the phone says the number too). They are not
+  shown those invites, so nothing else would stop a request arriving with fifty.
+  Refused with a 403, since only the person's answer changes it. It is the ASKER's own
+  tally, an item in the asker's partition (`USER#{asker}` / `ASKED#{other}`: the set of
+  calendar ids asked to, §4.3), taken with one conditional write (`keepPlace`): there
+  is room, or this calendar already has its place. Events and calendars are counted
+  together. The tally only grows. It is deleted when the two become friends
+  (`clearRequests` in `friends.ts`), and not when a request is taken back and sent
+  again. It is not taken at all for somebody who takes invites from anybody.
+
+  It was first a count of the invites still waiting, and two independent reviews
+  showed why that cannot be made safe. Anything that removed an invite moved the
+  count, so an asker at the cap could ask again to each event in turn and read off
+  which invite had been declined, or which a friend's had replaced. It could be got
+  round by asking to events not made yet, and by leaving events and being asked back.
+  And as many asks as arrived at once all passed it. A tally of what the asker did
+  depends on nothing the other person does, so a refusal says nothing about what
+  became of any invite; asking again to the same thing always has its place; and one
+  conditional write cannot be passed by asks made at the same moment. The price is
+  that calling an event off, or leaving it, makes no room: five is five things asked,
+  not five waiting. An ask the hour refuses (below) has taken its place all the same.
+  The phone keeps such an ask and sends it again, and the place is there for it.
+- **Twenty asks of non-friends an hour, across everybody**
+  (`NON_FRIEND_INVITES_PER_HOUR`). The owner confirmed twenty on 7 December. Friends
+  are never counted. The count is one item in the asker's own partition
+  (`LIMIT#INVITES`, §4.3). Starting an hour and counting on in it are each one
+  conditional write, so two asks at once cannot share the last place, and only a later
+  hour starts the count again, so an ask stamped in the hour before cannot. Hours are
+  the clock's, so a burst across the turn of one can reach twice the limit: a brake,
+  not a meter. Refused with a 429, because it is for now.
+
+*Neither limit says anything about an invite already made.* Whether they apply is read
+from the friendship and the other person's setting, which is the rule itself. What
+they count is in the asker's own partition and nowhere else, and both are decided
+before any invite is read or written. Every ask of a non-friend that gets as far as
+the hour spends one of it, whether or not anything is then written. So asking again where an invite stands costs one of the
+hour, is never refused by the cap, and is answered "invited" whatever became of the
+invite.
+
+An ask refused for the friends rule, or by the cap, is not counted towards the hour.
+
+*The refusals say why, and name nobody.* The owner chose this over a silent no, because
+a name that vanished from "Invited" with no reason would be read as a fault. Each is
+`{ "error": ..., "reason": ..., "detail": ... }` with no id and no name. The reason word
+is there because one status has several meanings on this route and the phone must tell
+whoever asked which it was. "friends_only" gives away that the handle is somebody's,
+which asking them to be friends already tells anyone, and that they have the setting
+off; it follows that a stranger who is not refused has learned it is on. "invite_cap"
+tells somebody who has asked that the setting is off, which the first of their invites
+did not.
+
+*Where the friends rule sits.* After "they are already in", which is about the event
+or calendar and is something anybody in it is shown. Before the rule about somebody
+who was removed, so that a person who may not ask is told that and nothing else.
+
+*The ids of calendars and events are the phone's to make.* Other people's phones are
+sent them and put them in the paths of their own requests: an id with a slash or a
+question mark would send somebody's "yes" or RSVP to another route, and a long one
+does not fit in a key built from it. So a calendar or an event is not made with an
+id that is not capital letters and digits of an id's length (`isMintedId`, in core):
+the create is a 400. That is every kind of calendar: a person's own plans is three
+letters before their account's id, which the server mints in the same shape.
+
+Rows from before that check may be in the table, so the shape is asked again at each
+place an id is handed to somebody OUTSIDE the calendar, who has had no chance to see
+what they are joining. There are three. An invite by name: refused before anything
+is read or counted, an invite naming such a calendar is never read, and the phone
+does not keep one and encodes the id in its answer. The calendar's link: joining by
+it is a 404. And the event of a one-off, whose id goes out in the list of invites:
+the invite does not stand, so it is not listed, counted or usable, and the phone
+does not keep one either. (The fourth review's fix covered the first of these only.)
+
+*An ask can say who it means.* The route's body may carry `userId`. A handle can
+change hands between somebody being picked and the queue sending the ask, and an
+invite cannot be taken back, so a phone that knows the person's real id sends it and
+the ask is refused if the handle is somebody else's (a 409, "handle_moved"). Who is
+told so is decided so that the answer cannot be used to try ids against a handle for
+nothing, in this order:
+
+- The holder is in the calendar already: told, for nothing. Whoever asks can see who
+  is in it.
+- The person meant is the asker's own friend: told, for nothing. A friend's handle is
+  shown in the list of friends, and this is the usual case, a friend who changed
+  their handle. (For one round of fixes this case fell to the next line, and the
+  phone said "only takes invites from friends" about a friend.)
+- The asker is a stranger to the holder, who does not take invites from anybody:
+  "friends_only", whoever they say they mean.
+- Anybody else: told, and unless the holder is their friend it is one of the hour's
+  twenty (a 429 past it).
+
+It is answered before the rule about somebody removed and before the cap of five, so
+it can be said where an ask of the right person would have been refused for one of
+those. Nothing is learned by that: both are about the asker's own calendar and the
+asker's own tally. It takes no place among the five, since nobody is asked. Somebody
+added a moment ago by handle has no real id yet, and for them the handle is all
+there is to mean.
+
+*An owner's request says what it knew.* The count below stops a request that is
+inside the server when a removal happens. It cannot stop one that arrives after,
+because a late request reads the record as it now is, and an owner's request is what
+allows for a removal. The phone's queue is what makes a request late: made offline,
+or held for the hour's limit while later writes go ahead. So the two requests that
+bring somebody back say what their phone knew when they were made.
+
+- *An approval says which request it answers*: `requestedAt` in the body of
+  `PUT /v1/calendars/{id}/members/{uid}`, the time of the request as the phone was
+  shown it. Approved on one phone, let in and removed from another, asked again by
+  link, and the first phone's approval used to answer the new request. Now it is a
+  404, the answer for no request. A time and not a count, because the phone is shown
+  the time already; two requests by one person cannot be made in one millisecond,
+  with a removal between them.
+- *An ask says whether the person was removed, as far as the phone knew*: `removed` in
+  the body of the ask. An owner's ask of somebody not in a one-off, held while a
+  guest brought them in and the owner removed them, used to write an invite the
+  person could say yes to. One that says false is now a 409, "removed_since", when
+  the person is removed, and the phone tells whoever asked.
+  Somebody added a moment ago by handle has no id yet, and their ask says false
+  too: a phone with no id for a person has never known them as in the calendar, so
+  never as removed from it. (For one round of fixes it said nothing, and was trusted
+  as an older build is. It is the usual way to ask somebody new.)
+- *For an ask already inside the server*, the invite is written and the person's
+  record read again; if they have been removed since the first reading the invite is
+  taken back and the answer is the same 409. This is so that whoever asked is told.
+  It is not what keeps the person out: see the next paragraph.
+
+A build from before this sends neither, and is taken at its word as it was.
+
+*An ask back is checked where it is used.* The fixes above, and a removal taking a
+person's invites away a second time once the mark is on them, all acted after the
+invite was written. That is enough for a request at the door, which an owner has
+still to approve. It is not enough for an owner's invite to a one-off, which is
+itself the way in: a seventh review said yes to one in the two or three round trips
+before it was taken back, and again between a removal's mark and its second
+taking-away. So what an ask knew is on the invite. An ask back is an ask whose
+reading found the person removed, and its invite carries the count of admissions
+that reading found (`askedBack`). `standing`, which decides whether an invite is
+listed and whether it can be used, lets somebody removed back only on an owner's
+invite that says so with the count their record still holds. An invite made before
+the removal says nothing. One made knowing of an earlier removal says another
+number, since the person has been let in since. Neither is an ask back whatever
+order the asking, the removing and the yes come in, and however close together.
+An ask back replaces its asker's own older invite, which would otherwise stand in
+its place and say nothing. For an ordinary calendar the same holds, and the person
+still waits at the door.
+
+An owner's invite written by a server from before this says nothing either, so
+somebody removed who was asked back before the change has to be asked again.
+
+*Removing somebody already removed* takes away what is left from before the mark: a
+request at the door that does not say the person was removed, and any invite that is
+not an ask back of this removal. So a removal that stopped before its last step is
+finished by its repeat. What was done since, knowing of the removal, stays: the
+person's own marked request, and an owner's ask back. For one round of fixes it took
+everything, and a removal queued on one phone before an ask back made on another
+undid the ask back when it arrived, with nothing said.
+
+*Removing somebody who has left* removes them (§8.4). That marks a person with no
+admission in between, which the count alone does not show, so the write that lets
+somebody in allows for a removal only when its caller both allows for one and SAW
+it: an approval that read the person as gone and never removed does not bring them
+back once they have been.
+
+*An id that has been a calendar is not made into one again.* A deleted calendar's
+META goes after thirty days and everything else under the id stays (§8.5), so whoever
+re-created the id was owner of what was left and its old members were members of
+theirs. That is older than invites by name, but an invite by name is what tells
+somebody outside a calendar its id. The create now looks for anybody's membership
+under the id: a new calendar has none, since its maker's is written after, and one
+with a membership and no META is one that was deleted (a 409). A person's own plans
+is left out, since its id is theirs alone.
+
+*Nothing here lets anybody into anything.* The change to asking only refuses or keeps,
+the change to reading only hides, and saying yes to an invite that has reached
+somebody is the same `admit` it was. Several invites to one thing are still one way
+in: `reachedOf` picks one, and it has to pass `standing` like any other.
+
+`admit` itself is narrower than it was. Every way in decides from a record of the
+person read a moment before, and a yes or an approval that was slow to arrive, held
+up while the person was let in by another one and then removed, used to carry on
+from what it had read and put them back. Two conditions on the write stop that, for
+the link as much as for an invite by name.
+
+- *The record is the one that was read.* A membership counts the times its person
+  has been let in (`admissions`, §4.3), every way in adds one, and the write is made
+  only if the count is the one its caller saw. Nobody is removed without having been
+  let in first, so a removal the caller has not seen comes with a count it has not
+  seen. A count and not a time, so that two things in one millisecond are told
+  apart. This is what covers an owner's approval and an owner's own invite, which
+  are how somebody removed comes back: the removal they allow for is the one that
+  was read, not one made since. (The fourth review's fix was the next condition
+  alone, which says nothing once a person has been removed before.)
+- *And unless it is an owner's doing, there has been no removal at all.* As before.
+  An owner's doing allows for the removal that was read, so a caller that read none
+  is held to this too (somebody who had left can now be removed with no admission in
+  between, and the count would not show it).
+
+The callers read the record BEFORE the invite or the request they then act on, one
+after the other. A removal takes those away before it marks the person, so a record
+read first is either from before the removal, and its count is stale, or from after
+it, and then there is nothing left to act on.
+
+A request left at the door has the same care. It carries a mark for somebody who was
+removed, so that an owner is not shown them as new, and the mark used to come from
+the record read before the request was written. It is now also set from a record
+read after the writing, and a removal takes away what is at the door a second time
+once the mark is on the person. So a yes on its way while its sender is removed
+either has its request taken away, or marks it.
+
+A yes that finds nothing it can use, from somebody who is in, is told they are in.
+Two yeses sent together used to end with the second told the invite had gone.
+
+*On the phone.*
+
+- A request waiting for me shows "Invited you to 2 events and 1 calendar" beside it in
+  People, and on the person's page with "You'll see them once you accept". The numbers
+  are kept on the request's row (`friends.invited_events`, `friends.invited_calendars`),
+  taken only as whole numbers and only for a request to me, and cleared when I accept.
+  The invites arrive with the first sync after that.
+- Where guests are picked, somebody who has not answered my request is still offered,
+  with "Not a friend yet. They see the invite once they accept your request."
+- A refused invite comes off "Invited" and whoever asked is told: "&sam only takes
+  invites from friends." in the owner's words, with the handle they typed; that they
+  have already invited the person to five things and can invite them to more once the
+  request is accepted; that only an owner can invite people to this calendar; or the
+  removal's own words.
+- An invite refused with a 429 is not dropped, as every other 4xx is. It stays on the
+  queue, the drain carries on past it, and the sync counts as failed so that the next
+  try is spaced out.
+- An invite waits for a friend write that was held back. Asking and accepting are
+  queued writes, and the drain holds friend writes back while the profile write is
+  queued or a friend route is missing (decision 55). An invite queued after one would
+  otherwise be sent first and be refused as a stranger's, about somebody the phone
+  already draws as asked or as a friend. So it is held too, and goes in the drain that
+  sends the friend write.
+
+*Seven independent reviews.* The first found nothing that let anybody in and four
+smaller things, fixed before the rule changed on 7 December. The second, of the kept
+invites and the limits, found four faults: the cap got round by asking to events not
+made yet, a kept invite swallowing a friend's, both limits answering questions about
+other people's invites, and the cap passed by asks at once. The third, of the fixes to
+those, found that two of the fixes had moved their faults and not removed them, which
+is what led to an invite for each asker and to the tally. The fourth, of that, again
+found no way in, and found what is described above: the number on a request with no
+bound and answering to what its reader did, a yes that gave away an unseen invite,
+ids that were not ids, the slow yes, and the ask that followed a handle. It also
+found the reading done one invite after another, so that a crowd of requests could
+make one person's list too slow to answer, and that ten cancelled events hid the one
+that stood. The fifth, of the fixes to those, found that three of them stopped
+short: the slow yes was refused only for somebody never removed before, and an
+owner's slow approval not at all; the id check stood at one door of three; and the
+counts on calendars asked to were still read one calendar after another, each to
+the end of somebody else's calendar. It also found a fault the fixes had made (the
+second of two yeses told the invite had gone), a calendar listed again to somebody
+already waiting at its door, the handle check answering strangers for nothing, and
+four tests and four sentences here that said more than the code did. The sixth, of
+the fixes to those, could not get past the count inside one request, and found the
+same harm in an owner's own request arriving late (the approval that answered a
+later request, and the ask that outlived a removal). It found two faults those fixes
+had made: a usable invite hidden behind an old request at the door, and "only takes
+invites from friends" said about a friend whose handle had moved. And it found three
+older things: removing somebody already removed did nothing, a deleted calendar's id
+could be made a calendar again by anybody who knew it, and the link's preview still
+counted to the end. The seventh, of the fixes to those, found no way in for a guest,
+a member or an outsider and no way round either limit, and got somebody removed back
+in on the owner's own ask twice more: through the phone's ask of somebody added by
+handle, which said nothing of what it knew, and through the invite of an ask already
+inside the server, used in the moment before it was taken back. It found that a
+removal arriving late undid an ask back made after it, that removing somebody who
+had left first marked nothing, and four lines no test would have noticed losing.
+All of that is as described above. No review found a way in for somebody the owner
+had not at some time chosen to let in, and a guest cannot undo a removal.
+
+*Left, on purpose:*
+
+- **An older build is refused, and gives the wrong reason.** A build from before
+  decision 55 cannot ask anybody to be a friend on the server, so every invite it
+  sends is refused unless the person asked has the setting on, and a build from before
+  this reads any 403 on this route as "They were removed from this event". This must
+  not be deployed before a build with decision 55 is on the phones.
+- **Invites waiting when this is deployed stop being shown** until the two people are
+  friends, because nobody is anybody's friend on the server before then. They are not
+  deleted, and are back when the friendship is made.
+- **An ignored request keeps its invites for good.** They are never shown, since the
+  request is never accepted, and they are not counted anywhere the person sees. If
+  that person later lets anyone invite them, those invites appear with everybody
+  else's.
+- **Five is for good until the two are friends.** Somebody who has asked a person to
+  five things, and whose request is never answered, cannot ask them to a sixth, even
+  after all five events have passed or been called off. The owner asked for "a soft
+  cap of 5 event invites ... while a friend request is waiting"; counting only the
+  invites still waiting is the reading that leaked (above), so this is the stricter
+  one, and it is the owner's to overrule.
+- **Somebody never asked to be friends is still refused**, and unfriending hides
+  invites again. Both confirmed by the owner on 7 December.
+- **A refused invite is not sent again** when things change. The person asks again.
+- **The phone says nothing of the hourly limit.** An invite refused for now stays under
+  "Invited" and on the queue, and because a kept row counts as a failed sync, the
+  banner can say Cal&der cannot be reached until the hour turns. Twenty asks of
+  non-friends in an hour is far from what the app's screens lead anybody to.
+- **The number on a request can go down before it is answered**, when its sender
+  deletes an event or leaves one. So somebody watching a request learns that much
+  about an event they were never shown.
+- **What was shown before and is hidden now is not counted, and comes back.** Invites
+  made while two people were friends, or while the person took invites from anybody,
+  are hidden when that ends and return with a friendship, in any number, beside a
+  request that says at most five. The owner agreed on 7 December that unfriending
+  hides invites and does not delete them; deleting them is the other choice.
+- **A no is not a no for good.** It removes the invites the person has been shown. One
+  kept behind a request they have not answered stays, so accepting that request can
+  show them the same event again. The other way round leaked (above).
+- **Somebody the server takes invites for can be made to do reads.** A friend can ask
+  to any number of things, and each is a few reads when the person's list is fetched.
+  They are done twenty-five things at a time, and there is still no bound on how
+  many things.
+- **What is read of somebody else's calendar stops after three pages**, a megabyte
+  each, because it is read in the request of whoever was asked. So the two counts
+  on a calendar's card can be short for a very large calendar. And the event of a
+  one-off is looked for through three pages of its calendar: its maker, and nobody
+  else, can put some three megabytes of cancelled events before it, and then every
+  invite to it stops standing until they are deleted. Nothing limits the length of
+  an event's text, which is what makes either of those reachable.
+- **The phone trusts the server for the shape of an id.** It encodes a calendar's id
+  only in the answer to an invite, and puts ids in every other path as they are. That
+  is safe while no calendar or event can be made with an id of another shape, which
+  is now checked where they are made.
+- **Taking invites from anybody shows what was being kept.** Somebody who switches the
+  setting on is shown every kept invite in full, with the requests behind them still
+  unanswered, and can answer each. That follows from the two halves of the rule, and
+  it is the one way their own doing lowers the number on a request. Keeping those
+  invites hidden until the request is answered, setting or no setting, is the other
+  choice, and the owner's.
+- **A hidden invite costs a few more reads than no invite**, so an answer about one
+  may take slightly longer. The answers themselves are the same. Not measured.
+- **A build from before decision 57's last fixes says nothing of what it knew.** Its
+  approvals answer whatever request is there, and its asks are an owner's word
+  whenever they arrive. Both need the owner's own late request and the removed
+  person's doing.
+- **An ask made knowing of one removal can outlive a second.** `removed: true` says
+  the phone knew the person as removed, not which removal. Asked back, let in by
+  that, removed again, and an earlier copy of the ask still on another phone would
+  bring them back once more. The count of admissions would tell the two apart, and
+  the phone is not sent it.
+- **A request or an invite written in the instant between a removal's mark and its
+  second taking-away is taken away too**, though its writer was told it stood. The
+  person asks, or is asked, again.
+- **A removal that changes anything takes everything.** A removal queued on one
+  phone, arriving after the person was asked back, came back and is in again,
+  removes them again; and one arriving after they left takes the invites they have
+  been sent since. A removal does not say what its phone knew, as an approval and
+  an ask now do. It errs towards keeping somebody out.
+- **An ask that says nothing is still an ask back**, when it finds the person
+  removed: that is every ask from a build before this. Such a build's ask made
+  before a removal and arriving after it brings the person back, as it always has.
+- **Somebody known only by handle is still asked by handle.** A phone that added them
+  a moment ago has no id to mean, and the ask goes to whoever holds the handle when it
+  arrives.
+- **Several invites to one event are several items.** They are small, and go when the
+  person answers or is removed. An event with many guests who each ask the same person
+  leaves that many until then.
+- **An ask sent twice can be refused the second time while its invite stands.** If the
+  first arrived and its answer was lost, and the friendship or the request ended
+  before the phone sent it again, the phone is told no and stops drawing the person as
+  invited, though the invite is still theirs. Checking for the invite first would tell
+  a stranger whether somebody had declined, so the order stays.
+- **Only an invite's 429 is kept for later**: any other write the API's throttle
+  refuses is still dropped. (A 403 that is not the API's own used to be read by the
+  phone as a removal. It is now said to be one only with the server's word for it, or
+  as an older server's own 403 with no word, and anything else gets a sentence that
+  accuses nobody.)
+- **No blocking.** A friend can ask to event after event, limited by nothing but the
+  API's throttle. Each invite has to be declined, or the friendship ended.
+- **Friend requests themselves are not limited** beyond the API's throttle (decision
+  54), so the hourly limit on invites is the only brake on reaching strangers who take
+  invites from anybody.
 
 ### 7.4 Personal availability and visibility (v2)
 
@@ -2138,6 +2738,12 @@ Two safeguards make that trade safe rather than merely simple:
 
 `left` and `removed` therefore remain distinct states — not because removal blocks anything,
 but because the two carry different meaning in that prompt and in the audit trail.
+
+An owner's removal of somebody who has already left makes them `removed`, with the mark
+(decision 57, a seventh review). The removal was asked for while they were in, and their
+walking out a moment before it arrived is not an answer to it: recorded as done with nothing
+marked, any guest of a one-off could ask them straight back. Leaving by itself still marks
+nothing.
 
 **Owner departure.** An owner may leave freely while other owners remain. Only when leaving
 would take the calendar to **zero owners** are they required to nominate a successor first.
@@ -2391,10 +2997,12 @@ assumption, and an amendment from a mistake.
 | 50 | A one-off event is kept in a calendar of its own that is never shown as one, told by its id (`ONE` + ULID) and by nothing stored. It has no link and cannot be given one. People are asked to it by `&handle`, as a `PENDINV#` item under their own user, which counts only while the calendar is active, the asker still owns it and it holds an event that is not cancelled. Accepting ends in the same one function as every other way in. Friendship is not on the server yet, so anybody with a handle can be asked. Who may ask was widened by 53 | §4.4, §7.1 |
 | 51 | "Are you going?" is asked on every event except in a person's own plans, and on a one-off event nobody has accepted yet. A calendar made to share asks even while its maker is the only member, where it used to hide the question from any calendar of one: new calendars looked broken beside the example ones, which arrive with members. Who else is going still waits for somebody else. **A trial** (owner, 6 December 2026), which may be reversed; the rule is `asksAttendance` in `@calder/core`, so reversing it is one line | §5.5 |
 | 52 | A one-off event is DRAWN in each guest's own plans and still KEPT in its own hidden calendar (decision 50). An invite not yet answered is drawn there as well, and answering it Going or Maybe is what accepts it. The owner asked for it to "live in each person's 'my own plans' calendar"; a copy per person would have to be kept in step, and sharing an own-plans calendar would let guests read each other's diaries (decision 48), so each phone lists the one shared event among its owner's plans and nothing is copied. An invited person is in only once they answer. Later slices, agreed in outline and not built: any guest may invite, and the event may be moved to a shared calendar, where guests who are not members keep it in their own plans. | §7.1 |
-| 53 | Anybody in a one-off event may ask others to it, not only whoever made it, and a guest may leave. The owner asked for it: "anyone can invite any user to that event". The person asked still says yes themself and comes in as a member through `admit`. An invite counts only while its asker is still in the event, so a guest's invites go when they leave or are removed. Asking back somebody who was removed stays with the maker, because accepting skips approval and a guest could otherwise undo a removal. An invite that no longer counts is replaced by a new asking | §7.1 |
+| 53 | Anybody in a one-off event may ask others to it, not only whoever made it, and a guest may leave. The owner asked for it: "anyone can invite any user to that event". The person asked still says yes themself and comes in as a member through `admit`. An invite counts only while its asker is still in the event, so a guest's invites go when they leave or are removed. Asking back somebody who was removed stays with the maker, because accepting skips approval and a guest could otherwise undo a removal. An invite that no longer counts was replaced by a new asking, until decision 57 gave each asker their own | §7.1 |
 | 54 | Friendship is kept on the server, one `FRIEND#` item per side in each person's own partition, written only by that person, and two people are friends only while each holds one naming the other. There is no status for the other person to turn over, because that needed two writes with no transaction between them. A request is asked by `&handle` and accepted by user id; asking somebody who has already asked you accepts. An ignored request is never shown as refused and cannot be asked again, and only a friend's profile is read: anybody else is shown as the handle and name they had when the side was written. The owner chose (6 December 2026) that friends may invite each other to a one-off event and anybody else only if the person asked has switched on "Let anyone invite me"; that rule and the setting are separate changes, and until they land decision 50's "anybody with a handle" still holds. | §7.3, §4.2, §4.4 |
 | 55 | The phone's friends are a copy of the server's answer, replaced whole at each sync, and adding, accepting, ignoring and removing are queued writes. Somebody added is asked by handle and held under a made-up id until the server names them. A request taken back before it left is taken off the queue and no removal is sent, because the server reads a removal from somebody who holds no side as ignoring the other person's request; one that may have arrived stays queued and is taken back by id when its answer comes. An answer naming a different person from the one the phone meant (a handle that changed hands) is taken back and never merges the two. The list is not applied while a friend write is queued, a 404 that is not the API's own keeps the write, friend writes wait for the profile write, and the requests that lived on one phone are sent once (the owner's choice, 6 December 2026). The example people are never sent | §7.3 |
-| 56 | "Let anyone invite me" is `openInvites` on the profile, off unless turned on, set through `PUT /v1/me/profile` and taken only as `true` or `false`. It is the person's own to read: it is on the view of one's own profile and on nothing shown to anybody else. The phone keeps a copy to draw its switch from and takes the account's answer at sign-in, when Settings opens and after each profile write. Nothing reads it yet: the rule that does (friends, or this on) is its own change, and until then the switch's wording says "soon" | §7.3, §4.3 |
+| 56 | "Let anyone invite me" is `openInvites` on the profile, off unless turned on, set through `PUT /v1/me/profile` and taken only as `true` or `false`. It is the person's own to read: it is on the view of one's own profile and on nothing shown to anybody else. The phone keeps a copy to draw its switch from and takes the account's answer at sign-in, when Settings opens and after each profile write. Nothing read it when it was made; the rule that does is decision 57 | §7.3, §4.3 |
+| 57 | Who may be asked by name, and when they see it. A friend, or somebody who has switched on "Let anyone invite me", is asked and shown the invite. Somebody the asker has asked to be friends is asked and answered the same, and the invite is kept: whether an invite has reached a person is worked out each time it is read, from the friendship and the setting, so accepting the request delivers it with nothing written, and until then the request says only how many events and calendars its sender has asked them to. Anybody else is refused with a 403 that says why and names nobody. Each asker's invite is its own item (`PENDINV#{cid}#{asker}`), so nobody's asking replaces or blocks anybody else's, and the person is shown a thing once, under the earliest invite that has reached them. No more than five things may be asked of one person while the two are not friends: the asker's own tally (`ASKED#{other}`), one conditional write, which only grows and goes when they become friends, so a refusal says nothing about any invite. The number beside a request counts that tally, so it is never more than five, and no answer to something the person has not been shown moves it: their yes, no or leaving removes only invites they have been shown. No more than twenty non-friends may be asked in an hour (one counter item under the asker; a 429, which the phone keeps and sends again). The owner's choices of 6 and 7 December 2026; the shape of the cap came out of seven independent reviews, and so did `admissions`, the count on a membership that a write letting somebody in must find as its caller read it, the two things an owner's request now says of what its phone knew (which request an approval answers; whether an ask knew of a removal), and `askedBack`, the count an owner's invite to somebody removed must carry to be what brings them back, checked where the invite is used | §7.3, §7.1, §4.3 |
+| 58 | A named person can be asked to an ordinary calendar, and the invite is the calendar's link addressed to one person: only whoever may hand out the link may ask, saying yes goes through the calendar's approval exactly as the link does (a join request where an owner approves, straight in where not), the invite stands only while its maker may still invite, and somebody removed is asked back by an owner only. Who may be asked, the kept invites and both limits are decision 57's, with calendars counted beside events. Same routes as a one-off event's invites; a person's own plans takes none. The owner asked for it on 7 December 2026 | §7.1, §7.3 |
 
 ---
 

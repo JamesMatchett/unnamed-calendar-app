@@ -3,7 +3,13 @@ import { Alert } from "react-native";
 
 import { applyCalendar, applyMembership } from "@/db/apply";
 import { getDb, notifyChanged } from "@/db/client";
-import { forgetWaitingInvite, getEvent, saveInviteLink, setRsvp } from "@/db/repo";
+import {
+  forgetCalendarInvite,
+  forgetWaitingInvite,
+  getEvent,
+  saveInviteLink,
+  setRsvp,
+} from "@/db/repo";
 import { syncNow } from "@/db/sync";
 import { type ApiResult, call } from "@/lib/api";
 import { getIdToken } from "@/lib/auth";
@@ -217,7 +223,11 @@ export async function answerWaitingInvite(calendarId: string, accept: boolean): 
 
   const result = await call<JoinAnswer>({
     method: accept ? "PUT" : "DELETE",
-    path: `/v1/me/invites/${calendarId}`,
+    // Encoded: the id was chosen by whoever made the event, and this is the
+    // one place an id from outside my own calendars goes into a path. The
+    // server refuses to keep an invite to anything that is not an id, and
+    // the phone does not store one, so this is the third of three.
+    path: `/v1/me/invites/${encodeURIComponent(calendarId)}`,
     token,
   });
   if (!result.ok) {
@@ -238,6 +248,72 @@ export async function answerWaitingInvite(calendarId: string, accept: boolean): 
   forgetWaitingInvite(calendarId);
   if (accept) void syncNow();
   return { kind: accept ? "accepted" : "declined" };
+}
+
+// --- asked by name, to a calendar (decision 58) ---------------------------------
+
+export type CalendarAnswer =
+  | { kind: "joined"; calendarId: string }
+  /** Asked, and waiting for an owner: the calendar approves who joins. */
+  | { kind: "requested" }
+  | { kind: "declined" }
+  /** Withdrawn, or the calendar is gone. The server does not say which. */
+  | { kind: "gone" }
+  | { kind: "signed-out" }
+  | { kind: "unreachable" };
+
+/**
+ * Say yes or no to an invite to a calendar.
+ *
+ * A request made while the screen waits, like using a link, because the
+ * answer is the server's: yes either lets me in or leaves a request for an
+ * owner, exactly as the calendar's link would, and which it was has to be
+ * said. Let in, the calendar's row is written from the answer and a sync
+ * brings what is in it. Whatever the answer, the invite stops being drawn.
+ */
+export async function answerCalendarInvite(calendarId: string, accept: boolean): Promise<CalendarAnswer> {
+  const token = await getIdToken();
+  if (token === null) return { kind: "signed-out" };
+
+  const result = await call<JoinAnswer>({
+    method: accept ? "PUT" : "DELETE",
+    // Encoded, because the id is one somebody else chose (answerWaitingInvite).
+    path: `/v1/me/invites/${encodeURIComponent(calendarId)}`,
+    token,
+  });
+  if (!result.ok) {
+    const why = unanswered(result);
+    if (why !== "refused") return { kind: why };
+    forgetCalendarInvite(calendarId);
+    return { kind: "gone" };
+  }
+
+  const { calendar, membership } = result.value;
+  if (accept && calendar !== undefined && membership !== undefined) {
+    const db = getDb();
+    db.withTransactionSync(() => {
+      applyCalendar(db, calendar);
+      applyMembership(db, membership);
+    });
+    forgetCalendarInvite(calendarId);
+    void syncNow();
+    return { kind: "joined", calendarId };
+  }
+  forgetCalendarInvite(calendarId);
+  return { kind: accept ? "requested" : "declined" };
+}
+
+/** Say what became of an answer to a calendar invite, where it needs saying. */
+export function tellCalendarAnswer(outcome: CalendarAnswer, calendarName: string): void {
+  if (outcome.kind === "requested") {
+    Alert.alert("Asked to join", `An owner of ${calendarName} will let you in.`);
+  } else if (outcome.kind === "unreachable") {
+    Alert.alert("Can't reach Cal&der", "Check your connection and try again.");
+  } else if (outcome.kind === "signed-out") {
+    Alert.alert("Sign in first", "Sign in from Settings to answer this invite.");
+  } else if (outcome.kind === "gone") {
+    Alert.alert("This invite is no longer there", "It may have been withdrawn.");
+  }
 }
 
 /**

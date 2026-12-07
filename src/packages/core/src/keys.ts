@@ -115,7 +115,15 @@ export const SK = {
 
   notification: (createdAt: Instant, id: NotificationId) =>
     `NOTIF#${createdAt}#${id}`,
-  pendingInviteForUser: (calendarId: CalendarId) => `PENDINV#${calendarId}`,
+  /**
+   * An invite by name, in the partition of the person asked: one for each
+   * person who asked them to that calendar (decision 57), so that nobody's
+   * invite stands in the place of anybody else's. Without `askedBy` it is
+   * the key from before that, one for each calendar. Nothing writes that
+   * any longer, and it is still read.
+   */
+  pendingInviteForUser: (calendarId: CalendarId, askedBy?: UserId) =>
+    askedBy === undefined ? `PENDINV#${calendarId}` : `PENDINV#${calendarId}#${askedBy}`,
   pendingInviteForEmail: (calendarId: CalendarId) => `INV#${calendarId}`,
 
   /**
@@ -125,6 +133,19 @@ export const SK = {
   friend: (otherId: UserId) => `FRIEND#${otherId}`,
   /** A request waiting in somebody's partition, from the person named. */
   friendRequest: (fromId: UserId) => `FRIENDREQ#${fromId}`,
+  /**
+   * How many people who are not their friends somebody has asked to an event
+   * in the current hour (decision 57). One item, in their own partition,
+   * written over when the hour changes.
+   */
+  inviteLimit: () => "LIMIT#INVITES",
+
+  /**
+   * Which events and calendars one person has asked another to while their
+   * friend request is unanswered (decision 57). In the ASKER's partition, so
+   * that nothing the person asked does can change it.
+   */
+  inviteTally: (otherId: UserId) => `ASKED#${otherId}`,
 
   festivalSession: (sessionId: FestivalSessionId) => `SESS#${sessionId}`,
 } as const;

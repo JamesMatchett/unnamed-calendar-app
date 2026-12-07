@@ -28,6 +28,7 @@ import {
   KEY_PREFIX,
   RETENTION_DAYS,
   SK,
+  SK_PREFIX,
   calendarPk,
   daysFromNow,
   isBackwards,
@@ -38,6 +39,7 @@ import {
   parsePictureRef,
   pictureKey,
   isOneOffCalendarId,
+  isMintedId,
   isOwnPlansCalendarId,
   isOwner,
   ownPlansCalendarId,
@@ -75,7 +77,7 @@ export interface NewCalendar {
 
 export type Created =
   | { readonly ok: true; readonly created: boolean; readonly calendar: CalendarItem }
-  | { readonly ok: false; readonly status: 409; readonly detail: string };
+  | { readonly ok: false; readonly status: 400 | 409; readonly detail: string };
 
 /**
  * Create a calendar, or notice it is already there.
@@ -113,6 +115,12 @@ export async function createCalendar(
 ): Promise<Created> {
   if (isOwnPlansCalendarId(calendarId) && calendarId !== ownPlansCalendarId(actor)) {
     return { ok: false, status: 409, detail: "that calendar id belongs to another account" };
+  }
+  // The id is the phone's to make, and other people's phones are sent it and
+  // put it in paths (isMintedId). A person's own plans has that shape too:
+  // it is three letters before their account's id, which the server mints.
+  if (!isMintedId(calendarId)) {
+    return { ok: false, status: 400, detail: "that is not a calendar id" };
   }
 
   // Only a bundled cover's key is kept on a create. A path into one phone's
@@ -162,6 +170,38 @@ export async function createCalendar(
     ...(cover === undefined ? {} : { coverImageUrl: cover }),
     ...(input.isPrivate === true ? { isPrivate: true } : {}),
   } as CalendarItem;
+
+  // An id that has been a calendar before is not made into one again. A
+  // deleted calendar's META goes after thirty days and the rest of what was
+  // under the id stays (§8.5), so whoever made the id a calendar again would
+  // be owner of what is left, and its old members would be members of
+  // theirs. Anybody ever asked to it by name knows the id. A calendar that
+  // is new has nobody in it yet: its maker's membership is written below.
+  // One that has, with no META, is one that was deleted. A person's own
+  // plans is left out: its id is theirs alone, and they are who was in it.
+  if (!ownPlans) {
+    const [anybody, there] = await Promise.all([
+      db.send(
+        new QueryCommand({
+          TableName: table,
+          KeyConditionExpression: "PK = :pk AND begins_with(SK, :prefix)",
+          ExpressionAttributeValues: { ":pk": calendarPk(calendarId), ":prefix": SK_PREFIX.member },
+          ConsistentRead: true,
+          Limit: 1,
+        }),
+      ),
+      db.send(
+        new GetCommand({
+          TableName: table,
+          Key: { PK: calendarPk(calendarId), SK: SK.meta() },
+          ConsistentRead: true,
+        }),
+      ),
+    ]);
+    if ((anybody.Items ?? []).length > 0 && there.Item === undefined) {
+      return { ok: false, status: 409, detail: "that calendar id is already in use" };
+    }
+  }
 
   let created = true;
   try {

@@ -41,8 +41,10 @@ import {
   inviteByHandle,
   inviteLink,
   joinByInvite,
+  keptInvites,
   previewInvite,
   replaceInviteLink,
+  waitingCalendarInvites,
   waitingInvites,
 } from "./invites.js";
 import { removeMember } from "./members.js";
@@ -73,7 +75,7 @@ export { UID_CLAIM, resolveUserId, useClient } from "./identity.js";
 export { accessTo } from "./access.js";
 export { createCalendar, deleteCalendar, editCalendar, listCalendars } from "./calendars.js";
 export { createEvent, deleteEvent, editEvent } from "./events.js";
-export { acceptFriend, areFriends, askFriend, listFriends, removeFriend } from "./friends.js";
+export { acceptFriend, areFriends, askFriend, between, listFriends, removeFriend } from "./friends.js";
 export {
   acceptInvite,
   approveJoin,
@@ -83,8 +85,10 @@ export {
   inviteIdOf,
   inviteLink,
   joinByInvite,
+  keptInvites,
   previewInvite,
   replaceInviteLink,
+  waitingCalendarInvites,
   waitingInvites,
 } from "./invites.js";
 export { removeMember } from "./members.js";
@@ -172,6 +176,7 @@ const ERROR_NAMES: Record<number, string> = {
   404: "not_found",
   409: "conflict",
   410: "gone",
+  429: "too_many_requests",
 };
 
 /**
@@ -182,12 +187,16 @@ const ERROR_NAMES: Record<number, string> = {
  * against "not a member" tells a stranger whether an id is real (see
  * accessTo). So the reason for a 404 goes to the log and not to the caller.
  */
-function refused(status: number, detail: string): HttpResult {
+function refused(status: number, detail: string, reason?: string): HttpResult {
   if (status === 404) {
     console.info(JSON.stringify({ refused: 404, detail }));
     return json(404, { error: "not_found" });
   }
-  return json(status, { error: ERROR_NAMES[status] ?? "error", detail });
+  return json(status, {
+    error: ERROR_NAMES[status] ?? "error",
+    ...(reason === undefined ? {} : { reason }),
+    detail,
+  });
 }
 
 /**
@@ -359,7 +368,7 @@ export async function route(
         parsed.value as unknown as NewCalendar,
         new Date(now).toISOString(),
       );
-      if (!result.ok) return json(result.status, { error: "conflict", detail: result.detail });
+      if (!result.ok) return refused(result.status, result.detail);
       // 200 rather than 201 on a repeat. The client retries this forever by
       // design, so "already done" is success, and a client that has to tell
       // the two apart can read `created`.
@@ -574,22 +583,38 @@ export async function route(
       if (calendarId === undefined || calendarId === "" || handle === undefined || handle === "") {
         return refused(400, "the path needs a calendar id and a handle");
       }
+      // Optional, from a phone that knows whose handle it thinks it is. A
+      // body that is not one is no body: builds from before this send none.
+      const said = parseBody(event.body);
       const result = await inviteByHandle(
         env("CALDER_TABLE"),
         calendarId as CalendarId,
         who.userId,
         handle,
         iso,
+        undefined,
+        said.ok ? said.value["userId"] : undefined,
+        said.ok ? said.value["removed"] : undefined,
       );
       if (result.ok) return json(200, { invited: result.invited });
-      return refused(result.status, result.detail);
+      // The reason goes too: a 403 here is "they only take invites from
+      // friends", "you have asked them to five things already", "only an
+      // owner asks back somebody removed" or "only an owner may invite to
+      // this calendar", and the phone tells whoever asked which.
+      return refused(result.status, result.detail, result.reason);
     }
 
     // The caller's own invites that are still waiting for an answer.
     case "GET /v1/me/invites": {
       const who = caller(event);
       if (!who.ok) return who.result;
-      return json(200, { invites: await waitingInvites(env("CALDER_TABLE"), who.userId) });
+      // One-off events under the name a phone from before decision 58 reads,
+      // and ordinary calendars beside them, where it does not look.
+      const [invites, calendars] = await Promise.all([
+        waitingInvites(env("CALDER_TABLE"), who.userId),
+        waitingCalendarInvites(env("CALDER_TABLE"), who.userId),
+      ]);
+      return json(200, { invites, calendars });
     }
 
     // Say yes to one, or no.
@@ -613,6 +638,7 @@ export async function route(
         iso,
       );
       if (!result.ok) return json(404, { error: "not_found" });
+      if (result.outcome === "requested") return json(200, { outcome: "requested" });
       return json(200, {
         outcome: result.outcome,
         calendar: result.calendar,
@@ -641,7 +667,24 @@ export async function route(
     case "GET /v1/me/friends": {
       const who = caller(event);
       if (!who.ok) return who.result;
-      return json(200, await listFriends(env("CALDER_TABLE"), who.userId));
+      const lists = await listFriends(env("CALDER_TABLE"), who.userId);
+      // Beside each request, how many events and calendars its sender has
+      // asked the caller to. Those invites are kept until the caller says yes
+      // (decision 57), and these numbers are all that is said of them before
+      // then.
+      const kept = await keptInvites(
+        env("CALDER_TABLE"),
+        who.userId,
+        lists.waiting.map((person) => person.userId),
+      );
+      return json(200, {
+        ...lists,
+        waiting: lists.waiting.map((person) => ({
+          ...person,
+          invitedToEvents: kept.get(person.userId)?.events ?? 0,
+          invitedToCalendars: kept.get(person.userId)?.calendars ?? 0,
+        })),
+      });
     }
 
     // Say yes to the request somebody sent me, or end whatever there is
@@ -671,12 +714,17 @@ export async function route(
       if (calendarId === undefined || calendarId === "" || userId === undefined || userId === "") {
         return refused(400, "the path needs a calendar id and a user id");
       }
+      // Optional, from a phone that says which request it is answering. A
+      // body that is not one is no body: builds from before this send "{}".
+      const said = parseBody(event.body);
       const result = await approveJoin(
         env("CALDER_TABLE"),
         calendarId as CalendarId,
         who.userId,
         userId as UserId,
         iso,
+        undefined,
+        said.ok ? said.value["requestedAt"] : undefined,
       );
       if (result.ok) return json(200, { membership: result.membership });
       return refused(result.status, result.detail);
