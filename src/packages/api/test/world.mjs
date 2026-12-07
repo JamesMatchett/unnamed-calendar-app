@@ -143,7 +143,21 @@ export function items() {
       ...entity("joinrequest"),
     },
 
-    // --- invites ----------------------------------------------------------
+    // --- friends (patterns 19 to 21) --------------------------------------
+    // James and Luke each hold a side for the other, so they are friends.
+    // James has also asked Priya, who has not answered, and so holds a side
+    // with nothing opposite it. Priya, for her part, has a request waiting.
+    { PK: userPk(JAMES), SK: SK.friend(LUKE), ...entity("friend") },
+    { PK: userPk(LUKE), SK: SK.friend(JAMES), ...entity("friend") },
+    { PK: userPk(JAMES), SK: SK.friend(PRIYA), ...entity("friend") },
+    { PK: userPk(PRIYA), SK: SK.friendRequest(JAMES), ...entity("friendRequest") },
+    // And Luke asked Priya long ago, and she ignored it.
+    { PK: userPk(LUKE), SK: SK.friend(PRIYA), ...entity("friend") },
+    {
+      PK: userPk(PRIYA), SK: SK.friendRequest(LUKE),
+      ...entity("friendRequest", { ignoredAt: "2026-09-01T12:00:00.000Z" }),
+    },
+
     { PK: invitePk(INVITE_HASH), SK: SK.meta(), ...entity("invite", { status: "active" }) },
     { PK: pendingInvitePk(EMAIL_HASH), SK: SK.pendingInviteForEmail(TRIP), ...entity("pendinginvite") },
     { PK: pendingInvitePk(EMAIL_HASH), SK: SK.pendingInviteForEmail(HOME), ...entity("pendinginvite") },

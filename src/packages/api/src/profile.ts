@@ -34,7 +34,8 @@
  * take the handle from under it and both would end up holding it.
  *
  * The profile is therefore the truth and the claim is the lock, which is also
- * why nothing ever reads a claim to learn who somebody is.
+ * why a claim is never believed on its own word: `holderOf`, the one place a
+ * handle is turned into a person, checks it against the profile it names.
  */
 
 import type { Instant, UserId, UserProfileItem } from "@calder/core";
@@ -303,4 +304,82 @@ export async function putProfile(
       createdAt: current?.createdAt ?? now,
     }),
   };
+}
+
+// --- who a handle is ---------------------------------------------------------
+
+/** A person as somebody else may be shown them: a handle and a name. */
+export interface Person {
+  readonly userId: UserId;
+  /** Null until they have chosen one. */
+  readonly handle: string | null;
+  /** Empty when they have never given a name. */
+  readonly displayName: string;
+}
+
+/** A consistent read, so a handle given up a moment ago is already gone. */
+async function readProfileNow(
+  table: string,
+  userId: UserId,
+  db: DynamoDBDocumentClient,
+): Promise<StoredProfile | undefined> {
+  const got = await db.send(
+    new GetCommand({
+      TableName: table,
+      Key: { PK: userPk(userId), SK: SK.profile() },
+      ConsistentRead: true,
+    }),
+  );
+  return got.Item as StoredProfile | undefined;
+}
+
+const personOf = (userId: UserId, profile: StoredProfile): Person => {
+  const name = profile.displayName ?? profile.name;
+  return {
+    userId,
+    handle: profile.handle ?? null,
+    displayName: typeof name === "string" ? name.trim() : "",
+  };
+};
+
+/** The handle and name an account goes by today, or null for no such account. */
+export async function whoIs(
+  table: string,
+  userId: UserId,
+  db: DynamoDBDocumentClient,
+): Promise<Person | null> {
+  const profile = await readProfileNow(table, userId, db);
+  return profile === undefined ? null : personOf(userId, profile);
+}
+
+/**
+ * Whose handle this is, or null.
+ *
+ * The claim says who took the handle and the profile says whether they still
+ * hold it: a claim can outlive a change of handle (above), and reaching the
+ * person a stale claim names would send an invite or a friend request to
+ * somebody who no longer answers to that handle. Both reads are consistent,
+ * so a handle given up a moment ago does not still reach its last holder.
+ *
+ * This is everything a handle gives away to somebody signed in: an id and a
+ * name. Whatever is built on it must not answer with more.
+ */
+export async function holderOf(
+  table: string,
+  handle: string,
+  db: DynamoDBDocumentClient,
+): Promise<{ readonly userId: UserId; readonly displayName: string } | null> {
+  const got = await db.send(
+    new GetCommand({
+      TableName: table,
+      Key: { PK: handlePk(handle), SK: SK.meta() },
+      ConsistentRead: true,
+    }),
+  );
+  const holder = got.Item?.["userId"];
+  if (typeof holder !== "string") return null;
+  const profile = await readProfileNow(table, holder as UserId, db);
+  if (profile?.handle !== handle) return null;
+  const { userId, displayName } = personOf(holder as UserId, profile);
+  return { userId, displayName };
 }

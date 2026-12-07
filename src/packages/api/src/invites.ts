@@ -57,7 +57,6 @@ import {
   SK_PREFIX,
   calendarPk,
   canInvite,
-  handlePk,
   invitePk,
   isActiveMember,
   isInviteToken,
@@ -79,6 +78,7 @@ import {
 
 import { type Granted, accessTo } from "./access.js";
 import { client } from "./db.js";
+import { holderOf } from "./profile.js";
 
 const isConditionFailure = (cause: unknown): boolean =>
   cause instanceof Error && cause.name === "ConditionalCheckFailedException";
@@ -738,34 +738,6 @@ export interface Invited {
 export type InviteByNameResult =
   | { readonly ok: true; readonly invited: Invited }
   | Fail<403 | 404 | 409>;
-
-/**
- * Whose handle this is, or null.
- *
- * The claim says who took the handle and the profile says whether they still
- * hold it: a claim can outlive a change of handle (profile.ts), and asking
- * the person a stale claim names would send the invite to somebody who no
- * longer answers to that handle. Both reads are consistent, so a handle given
- * up a moment ago does not still reach its last holder.
- */
-async function holderOf(
-  table: string,
-  handle: string,
-  db: DynamoDBDocumentClient,
-): Promise<{ readonly userId: UserId; readonly displayName: string } | null> {
-  const claim = await read<{ userId?: unknown }>(table, handlePk(handle), SK.meta(), db);
-  if (typeof claim?.userId !== "string") return null;
-  const userId = claim.userId as UserId;
-  const profile = await read<Partial<UserProfileItem> & { name?: string }>(
-    table,
-    userPk(userId),
-    SK.profile(),
-    db,
-  );
-  if (profile?.handle !== handle) return null;
-  const name = profile.displayName ?? profile.name;
-  return { userId, displayName: typeof name === "string" ? name.trim() : "" };
-}
 
 /**
  * Ask somebody to a one-off event, by their handle.

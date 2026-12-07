@@ -49,6 +49,8 @@ export type EntityType =
   | "invite"
   | "pendingInvite"
   | "joinRequest"
+  | "friend"
+  | "friendRequest"
   | "notification"
   | "festival"
   | "festivalSession"
@@ -414,6 +416,52 @@ export interface PendingInviteItem extends BaseItem {
   readonly userId?: UserId;
 }
 
+/**
+ * One person's side of a friendship. `PK = USER#{userId}, SK = FRIEND#{friendId}`.
+ *
+ * It is that person's own yes to the other: written when they ask or accept,
+ * and by nobody else. One item per direction (§7.3). Two people are friends
+ * while each holds one naming the other; one alone is a request not yet
+ * answered. There is no status to keep in step, because there is nothing for
+ * the other person to turn over.
+ */
+export interface FriendItem extends BaseItem {
+  readonly entityType: "friend";
+  readonly userId: UserId;
+  readonly friendId: UserId;
+  /** When this person asked, or said yes. */
+  readonly since: Instant;
+  /**
+   * Who the other person was when this was written. It is what is shown for
+   * as long as they have not said yes themselves: reading their profile
+   * afresh would let somebody who was never accepted follow a person to a
+   * new handle or a new name.
+   */
+  readonly handle: string | null;
+  readonly displayName: string;
+}
+
+/**
+ * A request waiting for somebody. `PK = USER#{userId}, SK = FRIENDREQ#{fromUserId}`.
+ *
+ * It is what the person asked is shown, and nothing rests on it: what says
+ * somebody asked is their own FriendItem.
+ */
+export interface FriendRequestItem extends BaseItem {
+  readonly entityType: "friendRequest";
+  readonly userId: UserId;
+  readonly fromUserId: UserId;
+  /** The asker's handle and name as they were when they asked. */
+  readonly handle: string;
+  readonly displayName: string;
+  readonly requestedAt: Instant;
+  /**
+   * Set when the person asked ignores it. The item stays, so that asking
+   * again writes nothing and the asker is answered exactly as before.
+   */
+  readonly ignoredAt?: Instant;
+}
+
 export interface JoinRequestItem extends BaseItem {
   readonly entityType: "joinRequest";
   readonly calendarId: CalendarId;
@@ -525,6 +573,8 @@ export type AnyItem =
   | InviteItem
   | PendingInviteItem
   | JoinRequestItem
+  | FriendItem
+  | FriendRequestItem
   | NotificationItem
   | FestivalItem
   | FestivalSessionItem
