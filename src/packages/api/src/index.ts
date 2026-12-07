@@ -583,12 +583,17 @@ export async function route(
       if (calendarId === undefined || calendarId === "" || handle === undefined || handle === "") {
         return refused(400, "the path needs a calendar id and a handle");
       }
+      // Optional, from a phone that knows whose handle it thinks it is. A
+      // body that is not one is no body: builds from before this send none.
+      const said = parseBody(event.body);
       const result = await inviteByHandle(
         env("CALDER_TABLE"),
         calendarId as CalendarId,
         who.userId,
         handle,
         iso,
+        undefined,
+        said.ok ? said.value["userId"] : undefined,
       );
       if (result.ok) return json(200, { invited: result.invited });
       // The reason goes too: a 403 here is "they only take invites from

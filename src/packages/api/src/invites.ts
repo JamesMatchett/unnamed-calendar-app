@@ -44,6 +44,7 @@ import type {
   EventTime,
   Instant,
   InviteItem,
+  InviteTallyItem,
   JoinRequestItem,
   MembershipItem,
   PendingInviteItem,
@@ -60,6 +61,7 @@ import {
   canInvite,
   invitePk,
   isActiveMember,
+  isAskableCalendarId,
   isInviteToken,
   isOneOffCalendarId,
   isOwnPlansCalendarId,
@@ -93,7 +95,13 @@ interface Fail<S extends number> {
    * A word for the phone, where one status has more than one meaning and
    * whoever asked should be told which (inviteByHandle).
    */
-  readonly reason?: "friends_only" | "invite_cap" | "invite_rate" | "owners_only";
+  readonly reason?:
+    | "friends_only"
+    | "invite_cap"
+    | "invite_rate"
+    | "owners_only"
+    | "removed"
+    | "handle_moved";
 }
 
 /**
@@ -487,7 +495,17 @@ export async function previewInvite(
  * `wasRemoved` left as it was, since that is the part meant to outlast it.
  *
  * Already a member is success and changes nothing, so a repeat is harmless.
- * Null only for a person's own plans.
+ * Null for a person's own plans, and for somebody removed since the caller
+ * looked.
+ *
+ * That second one is `removedIsFine`. Every caller decides from a record of
+ * the person that it read a moment before, and whether they were ever
+ * removed is the part of it the decision turns on: a removed person comes
+ * back only by an owner's doing. A yes that was slow to arrive, held up
+ * while an owner removed the person, would otherwise carry on from what it
+ * had read and put them back. So unless the caller has already allowed for a
+ * removal (an owner approving, or an owner's own invite), the write is made
+ * on condition that there has not been one.
  */
 async function admit(
   table: string,
@@ -495,6 +513,7 @@ async function admit(
   userId: UserId,
   displayName: string,
   via: { readonly invitedBy?: UserId | undefined; readonly inviteId?: string | undefined },
+  removedIsFine: boolean,
   now: Instant,
   db: DynamoDBDocumentClient,
 ): Promise<MembershipItem | null> {
@@ -545,6 +564,7 @@ async function admit(
     "#joinedAt": "joinedAt",
     "#leftAt": "leftAt",
     "#removedAt": "removedAt",
+    ...(removedIsFine ? {} : { "#wasRemoved": "wasRemoved" }),
   };
   const values: Record<string, unknown> = {
     ":active": "active",
@@ -552,6 +572,7 @@ async function admit(
     ":now": now,
     ":gsi1pk": index.GSI1PK,
     ":gsi1sk": index.GSI1SK,
+    ...(removedIsFine ? {} : { ":removed": true }),
   };
   // The name they go by now, unless there is none to give, in which case the
   // one the item already holds is better than a blank.
@@ -573,7 +594,9 @@ async function admit(
         TableName: table,
         Key: key,
         UpdateExpression: `SET ${sets.join(", ")} REMOVE #leftAt, #removedAt`,
-        ConditionExpression: "#status <> :active",
+        ConditionExpression: removedIsFine
+          ? "#status <> :active"
+          : "#status <> :active AND (attribute_not_exists(#wasRemoved) OR #wasRemoved <> :removed)",
         ExpressionAttributeNames: names,
         ExpressionAttributeValues: values,
         ReturnValues: "ALL_NEW",
@@ -583,7 +606,9 @@ async function admit(
   } catch (cause) {
     if (!isConditionFailure(cause)) throw cause;
     // Active already: somebody let them in a moment ago. Theirs stands.
-    return (await read<MembershipItem>(table, key.PK, key.SK, db)) ?? null;
+    // Anything else is somebody removed since the caller looked.
+    const held = await read<MembershipItem>(table, key.PK, key.SK, db);
+    return held !== undefined && isActiveMember(held) ? held : null;
   }
 }
 
@@ -733,6 +758,8 @@ export async function joinByInvite(
     actor,
     displayName,
     { invitedBy: invite.createdBy, inviteId },
+    // Not somebody removed: they would have been sent to the door above.
+    false,
     now,
     db,
   );
@@ -921,7 +948,17 @@ export async function inviteByHandle(
   rawHandle: unknown,
   now: Instant,
   db: DynamoDBDocumentClient = client(),
+  /**
+   * Who the asker means, when their phone knows. A handle can change hands
+   * between the moment somebody is picked and the moment the ask arrives,
+   * and an invite cannot be taken back.
+   */
+  meant?: unknown,
 ): Promise<InviteByNameResult> {
+  // Before anything is read or counted (isAskableCalendarId says why).
+  if (!isAskableCalendarId(calendarId)) {
+    return { ok: false, status: 404, detail: "that is not a calendar anybody can be asked to" };
+  }
   const access = await accessTo(table, calendarId, actor, db);
   if (!access.ok) return { ok: false, status: 404, detail: access.detail };
   // After the membership check, so this is only ever said to the person
@@ -945,6 +982,16 @@ export async function inviteByHandle(
   if (holder === null) return { ok: false, status: 404, detail: "nobody has that handle" };
   if (holder.userId === actor) {
     return { ok: false, status: 409, detail: "that handle is your own" };
+  }
+  // The handle is somebody else's now. Saying so tells the asker nothing a
+  // friend request to the same handle would not: it answers with whose it is.
+  if (typeof meant === "string" && meant !== "" && meant !== holder.userId) {
+    return {
+      ok: false,
+      status: 409,
+      reason: "handle_moved",
+      detail: "that handle belongs to somebody else now",
+    };
   }
 
   const invited = { userId: holder.userId, handle, displayName: holder.displayName };
@@ -971,7 +1018,8 @@ export async function inviteByHandle(
     return {
       ok: false,
       status: 403,
-      detail: "only whoever made this event may ask back somebody who was removed from it",
+      reason: "removed",
+      detail: "only an owner may ask back somebody who was removed",
     };
   }
 
@@ -984,7 +1032,7 @@ export async function inviteByHandle(
         ok: false,
         status: 403,
         reason: "invite_cap",
-        detail: `no more than ${KEPT_INVITES_MAX} invites wait for a friend request to be answered`,
+        detail: `you have asked them to ${KEPT_INVITES_MAX} things already; you can ask them to more once you are friends`,
       };
     }
     if (!(await spendNonFriendInvite(table, actor, now, db))) {
@@ -1103,37 +1151,78 @@ async function standing(
   if (isOwnPlansCalendarId(invite.calendarId)) return null;
   const oneOff = isOneOffCalendarId(invite.calendarId);
   const pk = calendarPk(invite.calendarId);
-  const [calendar, asker, prior, events] = await Promise.all([
+  const [calendar, asker, prior, event] = await Promise.all([
     read<CalendarItem>(table, pk, SK.meta(), db),
     read<MembershipItem>(table, pk, SK.member(invite.invitedBy), db),
     read<MembershipItem>(table, pk, SK.member(invitee), db),
-    oneOff
-      ? db.send(
-          new QueryCommand({
-            TableName: table,
-            KeyConditionExpression: "PK = :pk AND begins_with(SK, :prefix)",
-            ExpressionAttributeValues: { ":pk": pk, ":prefix": SK_PREFIX.event },
-            ConsistentRead: true,
-            // The app puts one event in such a calendar. A few, so that one its
-            // maker cancelled and replaced does not hide the one that stands.
-            Limit: 10,
-          }),
-        )
-      : undefined,
+    oneOff ? activeEventOf(table, pk, db) : undefined,
   ]);
   if (calendar === undefined || calendar.status !== "active") return null;
   if (asker === undefined || !isActiveMember(asker)) return null;
   if (prior?.wasRemoved === true && !isOwner(asker)) return null;
-  if (events === undefined) {
+  if (!oneOff) {
     // An ordinary calendar (decision 58): the invite is worth something
     // while whoever made it may still hand out the calendar's link. So an
     // owner switching off "members may invite" withdraws every member's
     // invite at once, as replacing the link withdraws every copy of it.
     return canInvite(calendar, asker) ? { calendar, asker, prior, event: null } : null;
   }
-  const event = ((events.Items ?? []) as EventItem[]).find((e) => e.status === "active");
   if (event === undefined) return null;
   return { calendar, asker, prior, event };
+}
+
+/**
+ * The event a one-off calendar holds that has not been called off, if any.
+ *
+ * The app puts one event in such a calendar, but the API lets its maker add
+ * more and cancel them, so the one that stands may have any number of dead
+ * ones before it. The table does the looking (the filter), a page at a time.
+ * Three pages is some thousands of events, and the reading stops there: the
+ * calendar is its maker's to fill, and this runs in the request of whoever
+ * they asked.
+ */
+async function activeEventOf(
+  table: string,
+  pk: string,
+  db: DynamoDBDocumentClient,
+): Promise<EventItem | undefined> {
+  let cursor: Record<string, unknown> | undefined;
+  for (let page = 0; page < 3; page += 1) {
+    const got = await db.send(
+      new QueryCommand({
+        TableName: table,
+        KeyConditionExpression: "PK = :pk AND begins_with(SK, :prefix)",
+        FilterExpression: "#status = :active",
+        ExpressionAttributeNames: { "#status": "status" },
+        ExpressionAttributeValues: { ":pk": pk, ":prefix": SK_PREFIX.event, ":active": "active" },
+        ConsistentRead: true,
+        ...(cursor === undefined ? {} : { ExclusiveStartKey: cursor }),
+      }),
+    );
+    const [event] = (got.Items ?? []) as EventItem[];
+    if (event !== undefined) return event;
+    cursor = got.LastEvaluatedKey;
+    if (cursor === undefined) break;
+  }
+  return undefined;
+}
+
+/**
+ * Do something for each of a list, a few at a time and not one after
+ * another. What somebody is shown is worked out from every invite they hold,
+ * and anybody may add to that, so reading them in turn would let a crowd of
+ * strangers make one person's own list too slow to answer.
+ */
+async function eachOf<T, R>(
+  items: readonly T[],
+  work: (item: T) => Promise<R>,
+  atOnce = 25,
+): Promise<R[]> {
+  const out: R[] = [];
+  for (let at = 0; at < items.length; at += atOnce) {
+    out.push(...(await Promise.all(items.slice(at, at + atOnce).map(work))));
+  }
+  return out;
 }
 
 /**
@@ -1202,10 +1291,24 @@ async function invitesFor(
     cursor = page.LastEvaluatedKey;
   } while (cursor !== undefined);
   // The prefix is the calendar's id, which is of one length for its kind,
-  // so this drops nothing. It is here so that being wrong about that could
-  // not hand somebody an invite to another calendar.
-  return only === undefined ? mine : mine.filter((invite) => invite.calendarId === only);
+  // so the second test drops nothing. It is here so that being wrong about
+  // that could not hand somebody an invite to another calendar. The first
+  // is for an invite written before ids were checked where they are asked:
+  // one naming an id that is not an id is never read (isAskableCalendarId).
+  return mine.filter(
+    (invite) =>
+      isAskableCalendarId(invite.calendarId) && (only === undefined || invite.calendarId === only),
+  );
 }
+
+const forgetThese = (
+  table: string,
+  invites: readonly PendingInviteItem[],
+  db: DynamoDBDocumentClient,
+): Promise<unknown> =>
+  eachOf(invites, (invite) =>
+    db.send(new DeleteCommand({ TableName: table, Key: { PK: invite.PK, SK: invite.SK } })),
+  );
 
 /** Take away every invite somebody has to one calendar, whoever made each. */
 export async function forgetInvites(
@@ -1214,12 +1317,43 @@ export async function forgetInvites(
   calendarId: CalendarId,
   db: DynamoDBDocumentClient,
 ): Promise<void> {
+  await forgetThese(table, await invitesFor(table, invitee, db, calendarId), db);
+}
+
+/**
+ * Take away the invites somebody has to one calendar that have reached them,
+ * and leave any that has not.
+ *
+ * This is what the person's OWN doing removes: saying yes, saying no, and
+ * leaving. One being kept for a friend request they have not answered is not
+ * theirs to remove, because they have never been shown it. If it went, the
+ * number beside that request would drop as they answered, and they could
+ * work out what they had been asked to by answering one thing at a time and
+ * watching it. It stays, and is shown if they accept the request.
+ */
+export async function forgetReached(
+  table: string,
+  invitee: UserId,
+  calendarId: CalendarId,
+  db: DynamoDBDocumentClient,
+): Promise<void> {
   const theirs = await invitesFor(table, invitee, db, calendarId);
-  await Promise.all(
-    theirs.map((invite) =>
-      db.send(new DeleteCommand({ TableName: table, Key: { PK: invite.PK, SK: invite.SK } })),
-    ),
+  await forgetThese(table, await reachedAmong(table, invitee, theirs, db), db);
+}
+
+/** Of these invites, the ones whose maker has reached the person (`reaching`). */
+async function reachedAmong(
+  table: string,
+  invitee: UserId,
+  invites: readonly PendingInviteItem[],
+  db: DynamoDBDocumentClient,
+): Promise<PendingInviteItem[]> {
+  const reaches = reaching(table, invitee, db);
+  const askers = [...new Set(invites.map((invite) => invite.invitedBy))];
+  const does = new Map(
+    await eachOf(askers, async (asker) => [asker, await reaches(asker)] as const),
   );
+  return invites.filter((invite) => does.get(invite.invitedBy) === true);
 }
 
 type Standing = NonNullable<Awaited<ReturnType<typeof standing>>>;
@@ -1228,6 +1362,10 @@ type Standing = NonNullable<Awaited<ReturnType<typeof standing>>>;
  * Of these invites, the ones that have reached the person and can be used:
  * one for each calendar, the earliest that counts. Several people may have
  * asked somebody to the same thing, and they are shown it once.
+ *
+ * Something they are in already is not something they are asked to. An
+ * invite to it can be left over, since their saying yes to one person's
+ * invite leaves another's that had not reached them (forgetReached).
  */
 async function reachedOf(
   table: string,
@@ -1235,18 +1373,21 @@ async function reachedOf(
   invites: readonly PendingInviteItem[],
   db: DynamoDBDocumentClient,
 ): Promise<Array<{ readonly invite: PendingInviteItem; readonly found: Standing }>> {
-  const reaches = reaching(table, invitee, db);
-  const seen = new Set<CalendarId>();
-  const out: Array<{ readonly invite: PendingInviteItem; readonly found: Standing }> = [];
-  for (const invite of [...invites].sort((a, b) => (a.invitedAt < b.invitedAt ? -1 : 1))) {
-    if (seen.has(invite.calendarId)) continue;
-    if (!(await reaches(invite.invitedBy))) continue;
-    const found = await standing(table, invite, invitee, db);
-    if (found === null) continue;
-    seen.add(invite.calendarId);
-    out.push({ invite, found });
+  const toEach = new Map<CalendarId, PendingInviteItem[]>();
+  const reached = await reachedAmong(table, invitee, invites, db);
+  for (const invite of reached.sort((a, b) => (a.invitedAt < b.invitedAt ? -1 : 1))) {
+    toEach.set(invite.calendarId, [...(toEach.get(invite.calendarId) ?? []), invite]);
   }
-  return out;
+  const picked = await eachOf([...toEach.values()], async (inOrder) => {
+    for (const invite of inOrder) {
+      const found = await standing(table, invite, invitee, db);
+      if (found === null) continue;
+      if (found.prior !== undefined && isActiveMember(found.prior)) return null;
+      return { invite, found };
+    }
+    return null;
+  });
+  return picked.filter((one): one is NonNullable<typeof one> => one !== null);
 }
 
 /**
@@ -1257,13 +1398,20 @@ async function reachedOf(
  * "they have invited you to 2 events". Not which events, or when, or where.
  * Those come with the invites themselves once we are friends.
  *
- * Only invites that would be worth something are counted, by the same
- * `standing` that decides what is listed, so the number is how many will
- * appear. One that has reached me already is listed on its own and is not
- * counted here, which makes every count nought for somebody who takes
- * invites from anybody. Nor is one to something I am shown already because
- * somebody else's invite to it has reached me: accepting the request would
- * bring nothing new.
+ * What is counted is what the cap counts: the things in that person's own
+ * tally of what they have asked me to (`keepPlace`), for which I still hold
+ * their invite and it would still be worth something (`standing`). So the
+ * number is never more than the cap, whatever else of theirs I hold: an
+ * invite made while we were friends, or while I took invites from anybody,
+ * was shown to me then, is hidden now, and comes back with the friendship
+ * without being promised here.
+ *
+ * And nothing I do moves it. It does not go down when somebody else's invite
+ * to the same thing reaches me, when I say yes or no to that one, or when I
+ * leave (`forgetReached`). It did, as first built, and a number that answers
+ * to what I do is a way to find out what it is counting. It goes down when
+ * its sender calls the event off or leaves it, and it is nought for somebody
+ * who takes invites from anybody, whose invites are listed on their own.
  */
 export async function keptInvites(
   table: string,
@@ -1274,27 +1422,32 @@ export async function keptInvites(
   const counts = new Map<UserId, KeptCount>();
   if (from.length === 0) return counts;
   const asked = new Set(from);
-  const mine = await invitesFor(table, me, db);
-  const shown = new Set((await reachedOf(table, me, mine, db)).map(({ invite }) => invite.calendarId));
-  const reaches = reaching(table, me, db);
-  const counted = new Set<string>();
-  for (const invite of mine) {
-    if (!asked.has(invite.invitedBy) || shown.has(invite.calendarId)) continue;
-    if (await reaches(invite.invitedBy)) continue;
-    // Once for each asker and calendar, whichever key the invite has.
-    const once = `${invite.invitedBy} ${invite.calendarId}`;
-    if (counted.has(once)) continue;
-    const found = await standing(table, invite, me, db);
-    if (found === null) continue;
-    counted.add(once);
-    const so = counts.get(invite.invitedBy) ?? { events: 0, calendars: 0 };
-    counts.set(
-      invite.invitedBy,
-      found.event === null
-        ? { ...so, calendars: so.calendars + 1 }
-        : { ...so, events: so.events + 1 },
-    );
+  const theirs = new Map<UserId, PendingInviteItem[]>();
+  for (const invite of await invitesFor(table, me, db)) {
+    if (!asked.has(invite.invitedBy)) continue;
+    theirs.set(invite.invitedBy, [...(theirs.get(invite.invitedBy) ?? []), invite]);
   }
+  const reaches = reaching(table, me, db);
+  await eachOf([...theirs], async ([asker, invites]) => {
+    if (await reaches(asker)) return;
+    const tally = await read<InviteTallyItem>(table, userPk(asker), SK.inviteTally(me), db);
+    if (tally === undefined) return;
+    // One for each thing in the tally, whichever key its invite has.
+    const kept = new Map<CalendarId, PendingInviteItem>();
+    for (const invite of invites) {
+      if (tally.calendars.has(invite.calendarId)) kept.set(invite.calendarId, invite);
+    }
+    let events = 0;
+    let calendars = 0;
+    for (const found of await Promise.all(
+      [...kept.values()].map((invite) => standing(table, invite, me, db)),
+    )) {
+      if (found === null) continue;
+      if (found.event === null) calendars += 1;
+      else events += 1;
+    }
+    if (events + calendars > 0) counts.set(asker, { events, calendars });
+  });
   return counts;
 }
 
@@ -1457,7 +1610,7 @@ export async function acceptInvite(
   now: Instant,
   db: DynamoDBDocumentClient = client(),
 ): Promise<AcceptResult> {
-  if (isOwnPlansCalendarId(calendarId)) return GONE;
+  if (isOwnPlansCalendarId(calendarId) || !isAskableCalendarId(calendarId)) return GONE;
   const pk = calendarPk(calendarId);
 
   const [mine, prior, profile] = await Promise.all([
@@ -1465,11 +1618,10 @@ export async function acceptInvite(
     read<MembershipItem>(table, pk, SK.member(actor), db),
     read<UserProfileItem>(table, userPk(actor), SK.profile(), db),
   ]);
-  // Every invite they have to it goes once one is used, whoever made each.
-  const tidy = (): Promise<unknown> =>
-    Promise.all(
-      mine.map((i) => db.send(new DeleteCommand({ TableName: table, Key: { PK: i.PK, SK: i.SK } }))),
-    );
+  // Every invite to it that has reached them goes once one is used, whoever
+  // made each. One that has not is left where it is (forgetReached).
+  const reached = await reachedAmong(table, actor, mine, db);
+  const tidy = (): Promise<unknown> => forgetThese(table, reached, db);
 
   if (prior !== undefined && isActiveMember(prior)) {
     const calendar = await read<CalendarItem>(table, pk, SK.meta(), db);
@@ -1477,19 +1629,20 @@ export async function acceptInvite(
     await tidy();
     return { ok: true, outcome: "already", calendar, membership: prior };
   }
-  if (mine.length === 0) {
-    // Their own request, left by an earlier yes. Nothing about anybody else.
+  // One being kept until they answer a friend request cannot be used. They
+  // are not shown it, so a yes to it could only come from a calendar id
+  // learned some other way, and the answer is the one for no invite at all.
+  // So it is the earliest of theirs that has reached them and still counts.
+  const [usable] = await reachedOf(table, actor, reached, db);
+  if (usable === undefined) {
+    // With nothing they can use, the answer is about their own request and
+    // nothing else: one left by an earlier yes is still waiting, and whether
+    // an invite they cannot use is also here changes nothing they are told.
     const waiting = isOneOffCalendarId(calendarId)
       ? undefined
       : await read<JoinRequestItem>(table, pk, SK.joinRequest(actor), db);
     return waiting === undefined ? GONE : { ok: true, outcome: "requested" };
   }
-  // One being kept until they answer a friend request cannot be used. They
-  // are not shown it, so a yes to it could only come from a calendar id
-  // learned some other way, and the answer is the one for no invite at all.
-  // So it is the earliest of theirs that has reached them and still counts.
-  const [usable] = await reachedOf(table, actor, mine, db);
-  if (usable === undefined) return GONE;
   const { invite, found } = usable;
 
   const chosen = typeof profile?.displayName === "string" ? profile.displayName.trim() : "";
@@ -1506,6 +1659,10 @@ export async function acceptInvite(
     actor,
     displayName,
     { invitedBy: invite.invitedBy },
+    // Somebody removed is let in here only by an owner's own invite, which
+    // `standing` has just checked against the record read above. Removed
+    // since that reading is a different matter, and is refused (admit).
+    prior?.wasRemoved === true,
     now,
     db,
   );
@@ -1522,12 +1679,12 @@ export async function acceptInvite(
 }
 
 /**
- * Say no. Every invite they have to it goes, whoever made each, and nothing
- * else changes; nothing to decline is success. It is a no to the event, so
- * one being kept for a request they have not answered goes too, or saying
- * yes to that request would put the same event in front of them again. It
- * touches the caller's own partition and no other, so there is nothing here
- * for anybody to probe.
+ * Say no. Every invite to it that they have been shown goes, whoever made
+ * each, and nothing else changes; nothing to decline is success. One being
+ * kept for a friend request they have not answered stays (forgetReached
+ * says why), so saying yes to that request can put the same event in front
+ * of them again, asked by somebody else. It deletes from the caller's own
+ * partition and no other.
  */
 export async function declineInvite(
   table: string,
@@ -1535,7 +1692,7 @@ export async function declineInvite(
   actor: UserId,
   db: DynamoDBDocumentClient = client(),
 ): Promise<{ readonly ok: true }> {
-  await forgetInvites(table, actor, calendarId, db);
+  if (isAskableCalendarId(calendarId)) await forgetReached(table, actor, calendarId, db);
   return { ok: true };
 }
 
@@ -1592,6 +1749,8 @@ export async function approveJoin(
     userId,
     request.displayName,
     { invitedBy: request.invitedBy, inviteId: request.viaInviteToken },
+    // An owner is letting them in, which is how somebody removed comes back.
+    true,
     now,
     db,
   );

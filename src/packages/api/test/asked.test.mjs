@@ -333,6 +333,9 @@ test("the five kept behind a request are events and calendars together", async (
     // Three ordinary calendars and three one-off events, turn about.
     const calendarId = `${n % 2 === 0 ? "ONE" : ""}01CALMORE${n}`.padEnd(n % 2 === 0 ? 28 : 25, "0");
     assert.equal((await createCalendar(TABLE, calendarId, JAMES, "James", NEW, NOW, db)).ok, true);
+    if (n % 2 === 0) {
+      assert.equal((await createEvent(TABLE, calendarId, "01EVDINNER000000000000000", JAMES, NEW_EVENT, NOW, db)).ok, true);
+    }
     ids.push(calendarId);
   }
   for (const calendarId of ids.slice(0, 5)) {
@@ -340,6 +343,8 @@ test("the five kept behind a request are events and calendars together", async (
   }
   const sixth = await inviteByHandle(TABLE, ids[5], JAMES, "maya", NOW, db);
   assert.deepEqual([sixth.status, sixth.reason], [403, "invite_cap"]);
+  // What her request says: the three calendars and the two events.
+  assert.deepEqual((await keptInvites(TABLE, MAYA, [JAMES], db)).get(JAMES), { events: 2, calendars: 3 });
   await trip();
   const seventh = await inviteByHandle(TABLE, TRIP, JAMES, "maya", NOW, db);
   assert.deepEqual([seventh.status, seventh.reason], [403, "invite_cap"]);
@@ -354,7 +359,7 @@ test("somebody removed is asked back by an owner only, and still waits at the do
 
   // Luke may invite, but not her.
   const luke = await inviteByHandle(TABLE, TRIP, LUKE, "sarah", LATER, db);
-  assert.deepEqual([luke.ok, luke.status, luke.reason], [false, 403, undefined]);
+  assert.deepEqual([luke.ok, luke.status, luke.reason], [false, 403, "removed"]);
   assert.equal(await invite(TRIP, SARAH), undefined);
 
   // James may. Approval is off, and she is still not let straight back in.
@@ -386,6 +391,18 @@ test("nobody is asked to a person's own plans, and no invite to them opens anyth
       }),
     );
   }
+  // And one under the key each asker has, in the name of somebody who is in
+  // the calendar and may not invite to it.
+  await lukeIsIn();
+  await db.send(
+    new PutCommand({
+      TableName: TABLE,
+      Item: {
+        PK: userPk(SARAH), SK: SK.pendingInviteForUser(TRIP, LUKE), entityType: "pendingInvite",
+        calendarId: TRIP, userId: SARAH, invitedBy: LUKE, invitedAt: NOW,
+      },
+    }),
+  );
   await putProfile(TABLE, SARAH, { openInvites: true }, NOW, db);
   assert.deepEqual(await waitingCalendarInvites(TABLE, SARAH, db), []);
   assert.equal((await acceptInvite(TABLE, mine, SARAH, "Sarah", LATER, db)).status, 404);
@@ -437,4 +454,101 @@ test("the routes: listed apart from events, answered with where it left them, co
   } finally {
     delete process.env.CALDER_TABLE;
   }
+});
+
+// --- what a fourth review found -------------------------------------------------
+
+test("saying yes again is about their own request, whatever else is waiting unseen", async () => {
+  await trip({ allowMemberInvites: true });
+  // Maya is a member, so she may ask. Sarah has not answered her request.
+  await befriend(JAMES, "maya", MAYA);
+  assert.equal((await inviteByHandle(TABLE, TRIP, JAMES, "maya", NOW, db)).ok, true);
+  assert.equal((await acceptInvite(TABLE, TRIP, MAYA, "Maya", NOW, db)).outcome, "requested");
+  assert.equal((await approveJoin(TABLE, TRIP, JAMES, MAYA, NOW, db)).ok, true);
+  assert.equal((await askFriend(TABLE, MAYA, "sarah", NOW, db)).ok, true);
+
+  // Sarah, asked by James, says yes and waits for an owner.
+  assert.equal((await inviteByHandle(TABLE, TRIP, JAMES, "sarah", NOW, db)).ok, true);
+  assert.deepEqual(await acceptInvite(TABLE, TRIP, SARAH, "Sarah", NOW, db), { ok: true, outcome: "requested" });
+  assert.deepEqual(await acceptInvite(TABLE, TRIP, SARAH, "Sarah", NOW, db), { ok: true, outcome: "requested" });
+
+  // Maya asks her too, and that one is kept. The answer is as it was: it
+  // used to become a 404, which told Sarah an invite she is not shown exists.
+  assert.equal((await inviteByHandle(TABLE, TRIP, MAYA, "sarah", LATER, db)).ok, true);
+  assert.equal((await invites(TRIP, SARAH)).length, 1);
+  assert.deepEqual(await acceptInvite(TABLE, TRIP, SARAH, "Sarah", LATER, db), { ok: true, outcome: "requested" });
+  assert.equal((await invites(TRIP, SARAH)).length, 1);
+  assert.notEqual((await member(TRIP, SARAH))?.status, "active");
+});
+
+test("a yes that was slow to arrive does not put back somebody removed in the meantime", async () => {
+  await trip({ requireApproval: false });
+  assert.equal((await inviteByHandle(TABLE, TRIP, JAMES, "sarah", NOW, db)).ok, true);
+
+  // A second yes, held just as it goes to write her membership.
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  let reached;
+  const atTheWrite = new Promise((resolve) => (reached = resolve));
+  const slow = {
+    send: async (command) => {
+      if (String(command.input?.Item?.SK ?? "").startsWith("MEMBER#")) {
+        reached();
+        await held;
+      }
+      return db.send(command);
+    },
+  };
+  const second = acceptInvite(TABLE, TRIP, SARAH, "Sarah", NOW, slow);
+  await atTheWrite;
+
+  // Meanwhile the first yes lands, and James removes her.
+  assert.equal((await acceptInvite(TABLE, TRIP, SARAH, "Sarah", NOW, db)).outcome, "joined");
+  assert.equal((await removeMember(TABLE, TRIP, JAMES, SARAH, "removed", LATER, db)).ok, true);
+  release();
+
+  const late = await second;
+  assert.deepEqual([late.ok, late.status], [false, 404]);
+  const now = await member(TRIP, SARAH);
+  assert.deepEqual([now.status, now.wasRemoved], ["removed", true]);
+  assert.equal(await request(TRIP, SARAH), undefined);
+
+  // The same yes, held, when nothing happened in between is still a yes.
+  assert.equal((await inviteByHandle(TABLE, TRIP, JAMES, "luke", NOW, db)).ok, true);
+  assert.equal((await acceptInvite(TABLE, TRIP, LUKE, "Luke", NOW, db)).outcome, "joined");
+  assert.equal((await acceptInvite(TABLE, TRIP, LUKE, "Luke", NOW, db)).outcome, "already");
+});
+
+test("an owner approving is still how somebody removed comes back", async () => {
+  await trip({ requireApproval: false });
+  assert.equal((await inviteByHandle(TABLE, TRIP, JAMES, "sarah", NOW, db)).ok, true);
+  assert.equal((await acceptInvite(TABLE, TRIP, SARAH, "Sarah", NOW, db)).outcome, "joined");
+  assert.equal((await removeMember(TABLE, TRIP, JAMES, SARAH, "removed", LATER, db)).ok, true);
+  assert.equal((await inviteByHandle(TABLE, TRIP, JAMES, "sarah", LATER, db)).ok, true);
+  assert.equal((await acceptInvite(TABLE, TRIP, SARAH, "Sarah", LATER, db)).outcome, "requested");
+  assert.equal((await approveJoin(TABLE, TRIP, JAMES, SARAH, LATER, db)).ok, true);
+  const now = await member(TRIP, SARAH);
+  assert.deepEqual([now.status, now.role, now.wasRemoved], ["active", "member", true]);
+});
+
+test("an invite to an id that is not an id is not listed among the calendars", async () => {
+  await putProfile(TABLE, SARAH, { openInvites: true }, NOW, db);
+  for (const calendarId of ["../friends/01USERJAMES00000000000000", "01CALODD?x=10000000000000", "0".repeat(1000)]) {
+    assert.equal((await createCalendar(TABLE, calendarId, JAMES, "James", NEW, NOW, db)).ok, true);
+    const asked = await inviteByHandle(TABLE, calendarId, JAMES, "sarah", NOW, db);
+    assert.deepEqual([asked.ok, asked.status], [false, 404]);
+    await db.send(
+      new PutCommand({
+        TableName: TABLE,
+        Item: {
+          PK: userPk(SARAH), SK: `PENDINV#${calendarId.slice(0, 100)}#${JAMES}`, entityType: "pendingInvite",
+          calendarId, userId: SARAH, invitedBy: JAMES, invitedAt: NOW,
+        },
+      }),
+    );
+    assert.equal((await acceptInvite(TABLE, calendarId, SARAH, "Sarah", LATER, db)).status, 404);
+    assert.equal(await member(calendarId, SARAH), undefined);
+    assert.equal(await request(calendarId, SARAH), undefined);
+  }
+  assert.deepEqual(await waitingCalendarInvites(TABLE, SARAH, db), []);
 });

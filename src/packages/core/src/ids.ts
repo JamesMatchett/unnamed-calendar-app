@@ -154,15 +154,34 @@ export const newOneOffCalendarId = (): CalendarId =>
   `${ONE_OFF_PREFIX}${ulid()}` as CalendarId;
 
 /**
- * How many invites to one-off events one person can have being kept for
- * somebody who has not answered their friend request (decision 57).
+ * How many things, events and calendars together, one person may ask another
+ * to while the two are not friends and the other does not take invites from
+ * anybody (decision 57).
  *
- * Kept invites are not shown, so nothing else stops them piling up behind a
- * request, and the number beside the request is the one thing the person is
- * told. Five is enough for somebody planning in earnest with a person they
- * have just added. Here because the server enforces it and the phone says it.
+ * Those invites are kept and not shown, so nothing else stops them piling up
+ * behind a friend request, and the number beside the request is the one
+ * thing the person is told. It is a count of what was asked, not of what is
+ * still waiting, and starts again when the two become friends. Five is
+ * enough for somebody planning in earnest with a person they have just
+ * added. Here because the server enforces it and the phone says it.
  */
 export const KEPT_INVITES_MAX = 5;
+
+/**
+ * Whether a calendar id is one somebody may be asked to by name.
+ *
+ * The phone makes a calendar's id, so the server is handed whatever a client
+ * chooses to send. An invite by name is the one place such an id is shown to
+ * somebody OUTSIDE the calendar, whose phone then puts it in the path of its
+ * answer. An id holding a slash, dots or a question mark would send that
+ * answer somewhere else, and one long enough would not fit in the invite's
+ * key. Every id this app has ever minted is capital letters and digits and
+ * about this long (a ULID, or one behind a three-letter prefix), so anything
+ * else is refused where it is asked, left out where it is read, and never
+ * sent by the phone.
+ */
+export const isAskableCalendarId = (calendarId: unknown): calendarId is CalendarId =>
+  typeof calendarId === "string" && /^[0-9A-Z]{20,32}$/.test(calendarId);
 
 export const isOneOffCalendarId = (calendarId: string): boolean =>
   calendarId.startsWith(ONE_OFF_PREFIX);

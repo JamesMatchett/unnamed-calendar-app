@@ -14,7 +14,7 @@ import { DeleteCommand, GetCommand, QueryCommand, UpdateCommand } from "@aws-sdk
 
 import { accessTo } from "./access.js";
 import { client } from "./db.js";
-import { forgetInvites } from "./invites.js";
+import { forgetInvites, forgetReached } from "./invites.js";
 
 type FailStatus = 400 | 403 | 404 | 409;
 
@@ -95,8 +95,11 @@ export async function removeMember(
     }),
   );
   // And an invite by name that is still waiting for them (decision 50), for
-  // the same reason: it would be their own one tap from coming back.
-  await forgetInvites(table, userId, calendarId, db);
+  // the same reason: it would be their own one tap from coming back. All of
+  // them when an owner removes somebody. Leaving is the person's own doing,
+  // and takes only what they have been shown (forgetReached says why).
+  if (status === "removed") await forgetInvites(table, userId, calendarId, db);
+  else await forgetReached(table, userId, calendarId, db);
 
   let done;
   try {
