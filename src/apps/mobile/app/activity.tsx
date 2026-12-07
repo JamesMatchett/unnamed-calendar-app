@@ -14,9 +14,12 @@ import { space, type, useTheme } from "@/theme";
 /**
  * Activity: what is happening in calendars I am already in (§3.5).
  *
- * Ambient by nature, so items that need an answer — a suggestion on my event, a
- * nudge — sort to the top and are the only ones the badge counts. A badge that
- * counts news teaches people to ignore the badge.
+ * Ambient by nature, so items that need an answer, a suggestion on my event or
+ * a nudge, sort to the top. The bell counts everything unread here (decision
+ * 61), and opening this screen is what reads it.
+ *
+ * On a signed-in phone the rows about events come from sync: what the change
+ * feed brings is compared with what the phone held (decision 62).
  */
 export default function ActivityScreen() {
   const t = useTheme();
@@ -74,6 +77,7 @@ export default function ActivityScreen() {
 const ICON: Record<string, keyof typeof Ionicons.glyphMap> = {
   event_added: "calendar-outline",
   event_cancelled: "close-circle-outline",
+  event_changed: "time-outline",
   event_deleted_by_owner: "trash-outline",
   suggestion_received: "create-outline",
   suggestion_accepted: "checkmark-circle-outline",
@@ -83,12 +87,19 @@ const ICON: Record<string, keyof typeof Ionicons.glyphMap> = {
   friend_request: "person-add-outline",
 };
 
+const EVENT_NEWS: ReadonlySet<NotificationKind> = new Set([
+  "event_added",
+  "event_cancelled",
+  "event_changed",
+]);
+
 function describe(n: NotificationRow): string {
   const who = n.actor_name ?? "Someone";
   const what = n.event_title ?? "an event";
   const map: Record<NotificationKind, string> = {
     event_added: `${who} added ${what}`,
     event_cancelled: `${what} was cancelled`,
+    event_changed: `${who} changed the time or place of ${what}`,
     event_deleted_by_owner: `${who} deleted ${what}`,
     suggestion_received: `${who} suggested a change to ${what}`,
     suggestion_accepted: `Your change to ${what} was accepted`,
@@ -118,6 +129,17 @@ function Row({ item }: { item: NotificationRow }) {
       router.push({
         pathname: "/suggestion",
         params: { eventId: item.event_id },
+      });
+      return;
+    }
+
+    // News about an event opens the event: the row says that something about
+    // it is different, and the event's own page is where what it is now can
+    // be read. A cancelled one still has a page, which says so.
+    if (EVENT_NEWS.has(item.kind) && item.calendar_id && item.event_id) {
+      router.push({
+        pathname: "/calendar/[calendarId]/event/[eventId]",
+        params: { calendarId: item.calendar_id, eventId: item.event_id },
       });
       return;
     }

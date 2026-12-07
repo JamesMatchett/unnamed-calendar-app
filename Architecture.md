@@ -2578,6 +2578,47 @@ It is nearly free. The Stream consumer already fanning out push notifications (�
 events that were already generating a push, and you get a durable inbox that agrees across a
 user's devices. `lastReadNotifAt` on the profile gives you the badge.
 
+**Until that is built: Activity from the change feed (decision 62).** The argument above is
+about invites, and invites already reach the phone from the server (`GET /v1/me/invites`,
+decisions 50 and 58) and are drawn on People. Activity is different: it is only ever about
+calendars somebody is already in, and everything that happens in those reaches the phone
+through the change feed (§5.2), with who did it. So the phone makes its own Activity items
+as it applies a page of the feed, by comparing each event with the row it held:
+
+| The feed brings | Activity says |
+|---|---|
+| An event this phone had never held, added by somebody else | "Luke added Board games" |
+| An event that was active and is now cancelled | "Pub quiz was cancelled" |
+| An active event whose time or place is different, unless I said I can't go | "Priya changed the time or place of Dinner" |
+
+Never an item: anything I did myself; what is in a calendar when it first arrives on this
+phone, which is its history and not news; anything drawn among my own plans, a one-off
+event I was asked to included (decision 52); and a change the server took more than thirty
+days ago. Answers to an event, people joining, suggestions, polls and nudges make nothing
+yet: the first two were left out as likely noise until asked for, and the rest are not on
+the server.
+
+The rule is `activityForEvent` in `@calder/core`, so the server can ask the same question
+when it writes `NOTIF#` items. The phone's half is in `apply.ts` and `sync.ts`:
+
+- The row's id is `chg:{calendarId}:{seq}`, the change's own place in the feed, and it is
+  written with `INSERT OR IGNORE`. A page applied twice says nothing twice, and nothing
+  read becomes unread.
+- A calendar is marked as arriving (`activity:arriving:{calendarId}` in `meta`) from the
+  first request until its feed has been read to the end, so a first download that stops
+  halfway is still a first download when the next sync picks it up.
+- A put older than the row held is not compared with it: it describes the past, and the
+  phone may not even have taken it.
+- One line for an event, not a history of it. A second move replaces an unread first one;
+  a cancellation removes an unread move; an event added and moved within one sync is an
+  addition only; an event added and cancelled within one sync is nothing.
+- Rows made this way are deleted after thirty days.
+
+What this cannot do, and the server inbox will: read state is each phone's own, so an item
+read on one phone is still unread on another; and nothing arrives while the app is closed,
+because that is push (§2). New rows do reach the lock screen while the app is open, through
+the queue that already hands unshown Activity rows to the operating system (§7.3).
+
 ### 7.6 One UX wrinkle worth pre-empting
 
 `requireApproval` defaulting to true adds friction at precisely the moment the QR is meant
@@ -3004,6 +3045,7 @@ assumption, and an amendment from a mistake.
 | 57 | Who may be asked by name, and when they see it. A friend, or somebody who has switched on "Let anyone invite me", is asked and shown the invite. Somebody the asker has asked to be friends is asked and answered the same, and the invite is kept: whether an invite has reached a person is worked out each time it is read, from the friendship and the setting, so accepting the request delivers it with nothing written, and until then the request says only how many events and calendars its sender has asked them to. Anybody else is refused with a 403 that says why and names nobody. Each asker's invite is its own item (`PENDINV#{cid}#{asker}`), so nobody's asking replaces or blocks anybody else's, and the person is shown a thing once, under the earliest invite that has reached them. No more than five things may be asked of one person while the two are not friends: the asker's own tally (`ASKED#{other}`), one conditional write, which only grows and goes when they become friends, so a refusal says nothing about any invite. The number beside a request counts that tally, so it is never more than five, and no answer to something the person has not been shown moves it: their yes, no or leaving removes only invites they have been shown. No more than twenty non-friends may be asked in an hour (one counter item under the asker; a 429, which the phone keeps and sends again). The owner's choices of 6 and 7 December 2026; the shape of the cap came out of seven independent reviews, and so did `admissions`, the count on a membership that a write letting somebody in must find as its caller read it, the two things an owner's request now says of what its phone knew (which request an approval answers; whether an ask knew of a removal), and `askedBack`, the count an owner's invite to somebody removed must carry to be what brings them back, checked where the invite is used | §7.3, §7.1, §4.3 |
 | 58 | A named person can be asked to an ordinary calendar, and the invite is the calendar's link addressed to one person: only whoever may hand out the link may ask, saying yes goes through the calendar's approval exactly as the link does (a join request where an owner approves, straight in where not), the invite stands only while its maker may still invite, and somebody removed is asked back by an owner only. Who may be asked, the kept invites and both limits are decision 57's, with calendars counted beside events. Same routes as a one-off event's invites; a person's own plans takes none. The owner asked for it on 7 December 2026 | §7.1, §7.3 |
 | 61 | The bell counts everything in Activity that has not been read, news as well as what needs an answer. It counted only what needed an answer (decision 33), and in testing on build 7 that read as notifications waiting behind a bell with no number. Opening Activity still reads everything there, so the number means "new since you last looked". The People badge is unchanged: it counts what awaits an answer, and stays until it is answered. "Needs you" still leads the Activity screen. This is counting on the phone only; nothing puts items into Activity from the server yet (§7.5, build order step 7), so until that exists a phone shows a number only for what the phone itself made | §3.5, §7.5 |
+| 62 | Until the server inbox exists, the phone makes its own Activity items from the change feed. Activity is only about calendars somebody is already in, and the feed already brings every change in those with who made it, so nothing has to be stored on the server for the bell to have something to count. Three things are news, from somebody else: an event added, an event cancelled, and an event whose time or place changed (kept from anybody who said they can't go). Never news: what I did myself, a calendar's contents when it first arrives, anything among my own plans, one-off events included. The rule is in `@calder/core` so the server can reuse it; read state is per phone and nothing arrives while the app is closed, which is what the server inbox and push are still for | §7.5 |
 
 ---
 

@@ -545,6 +545,9 @@ export type NotificationKind =
   | "calendar_deleted"
   | "event_added"
   | "event_cancelled"
+  // Its time or its place is different. Not every edit: a new description is
+  // not something anybody has to replan around (decision 62).
+  | "event_changed"
   | "event_deleted_by_owner"
   | "suggestion_received"
   | "suggestion_accepted"
