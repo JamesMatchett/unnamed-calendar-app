@@ -779,17 +779,34 @@ and `terraform.tfvars`, the repository variables and GitHub Environments.
 
 ### Done since
 
+- **Activity is made from sync** (7 December, decision 62; Architecture §7.5). The bell
+  had nothing to count on a real phone because the server writes no Activity items. The
+  owner chose the phone-only first step and this list: somebody else adds an event to a
+  calendar you are in; an event is cancelled; an event's time or place changes, unless you
+  said you can't go. Never: what you did yourself, a calendar's history when it first
+  arrives, anything in My own plans (one-off events you were asked to are drawn there, so
+  they are left out too; that is one condition in `sync.ts` if the owner wants them in).
+  The rule is `activityForEvent` in `src/packages/core/src/activity.ts`, with tests. The
+  phone asks it for every event a page of the feed delivers (`noteEvent` in `apply.ts`),
+  having read the row as it stood first. Row ids are `chg:{calendarId}:{seq}`. A new kind,
+  `event_changed`, says "Priya changed the time or place of Dinner"; it does not say the
+  new time. Activity rows about an event now open the event, where they opened the
+  calendar. No server change, no schema change. **Checked** on Node with the phone's own
+  `repo.ts` and `sync.ts` against the built API (nine scenarios, files in the shared notes
+  folder under `activity-phone-harness`; the harness has no stream consumer, so a stand-in
+  hands each table difference to the API's `logOne`), and the screen on a signed-out
+  simulator with rows written as sync writes them. **Not checked:** two real accounts on
+  two phones, and the lock-screen notification itself. Still to come with the server inbox
+  (build order step 7): read state shared between phones, anything while the app is
+  closed, answers, joins, suggestions, polls and nudges.
 - **The bell counts what is unread** (7 December, decision 61, which changes the bell's
   half of decision 33). From the owner's notes on build 7: the bell should show how many
   notifications are waiting to be read. It counted only the items that needed an answer;
   it now counts everything in Activity not yet read, and opening Activity reads it all as
   before. One line in `badgeCounts()` and the spoken label. The People badge is as it was.
-  **This does not put a number on a real phone yet.** The server writes no Activity items
-  (§7.5, build order step 7, is not built), so a signed-in phone's Activity is empty and
-  there is nothing to count; only the example data and a suggestion resolved on the phone
-  make rows. The bell having something to count is the inbox, and that is the piece of
-  work this note was really asking for. The owner was asked what should count as a
-  notification and had not answered when this was written. Seen on a signed-out iPhone
+  **On its own this put no number on a real phone:** the server writes no Activity items
+  (§7.5, build order step 7, is not built), so there was nothing to count. The entry
+  above, decision 62, is what gives it something. Seen on a signed-out iPhone
   17 simulator with the example data and all six Activity items unread: the bell shows 6
   where it showed 3, and no number once Activity has been opened. Not seen: a real phone.
 - **Event invites and calendar invites are apart on People** (7 December, decision 60).

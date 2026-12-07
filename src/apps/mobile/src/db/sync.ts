@@ -15,7 +15,7 @@ import { call, profile, type ApiFailure, type Method } from "@/lib/api";
 import { idToken, uidFromToken } from "@/lib/auth";
 import { pickedFile, uploadCover, uploadEventPhoto } from "@/lib/pictures";
 
-import { applyCalendar, applyChanges, applyItem, applyMembership } from "./apply";
+import { applyCalendar, applyChanges, applyItem, applyMembership, pruneActivity } from "./apply";
 import { getDb, notifyChanged } from "./client";
 import {
   type ServerFriends,
@@ -876,11 +876,30 @@ async function pull(
   let applied = 0;
   let failed: string | null = null;
 
+  // Activity is made from what the feed brings (decision 62), for whoever the
+  // token says this is.
+  const me = uidFromToken(token);
+  const now = new Date().toISOString();
+  const fresh = new Set<string>();
+  pruneActivity(db, now);
+
   for (const calendarId of list.value.calendarIds) {
     const local = db.getFirstSync<{ last_seq: number }>(
       "SELECT last_seq FROM calendars WHERE calendar_id = ?",
       [calendarId],
     );
+
+    // A calendar this phone has nothing of yet is about to arrive whole, and
+    // how it came to be as it is must not turn up in Activity as news. The
+    // mark is kept until the feed has been read to its end, not for this run
+    // alone: a first download that stops halfway is still a first download
+    // when the next run picks it up.
+    const arriving = `activity:arriving:${calendarId}`;
+    if (local === null || local.last_seq === 0) {
+      db.runSync("INSERT OR REPLACE INTO meta (key, value) VALUES (?, '1')", [arriving]);
+    }
+    const history =
+      db.getFirstSync<{ value: string }>("SELECT value FROM meta WHERE key = ?", [arriving]) !== null;
 
     if (local === null) {
       const whole = await call<Snapshot>({ method: "GET", path: `/v1/calendars/${calendarId}`, token });
@@ -921,10 +940,20 @@ async function pull(
         break;
       }
 
-      applied += applyChanges(db, calendarId, feed.value.changes);
+      applied += applyChanges(
+        db,
+        calendarId,
+        feed.value.changes,
+        me === null
+          ? undefined
+          : { me, now, history, ownPlans: isOneOffCalendarId(calendarId), fresh },
+      );
       since = feed.value.nextSeq;
       db.runSync("UPDATE calendars SET last_seq = ? WHERE calendar_id = ?", [since, calendarId]);
-      if (!feed.value.hasMore) break;
+      if (!feed.value.hasMore) {
+        db.runSync("DELETE FROM meta WHERE key = ?", [arriving]);
+        break;
+      }
     }
   }
 

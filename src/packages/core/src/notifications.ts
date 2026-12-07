@@ -31,6 +31,7 @@ export const PEOPLE_NOTIFICATION_KINDS = [
 export const ACTIVITY_NOTIFICATION_KINDS = [
   "event_added",
   "event_cancelled",
+  "event_changed",
   "event_deleted_by_owner",
   "suggestion_received",
   "suggestion_accepted",
@@ -107,6 +108,7 @@ export const GROUP_FOR: Record<NotificationKind, NotifyGroup> = {
   joined_via_link: "joining",
 
   event_cancelled: "changes",
+  event_changed: "changes",
   event_deleted_by_owner: "changes",
   suggestion_received: "changes",
   suggestion_accepted: "changes",

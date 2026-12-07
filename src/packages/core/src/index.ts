@@ -31,3 +31,4 @@ export * from "./devicesync.js";
 export * from "./reminders.js";
 export * from "./handles.js";
 export * from "./search.js";
+export * from "./activity.js";

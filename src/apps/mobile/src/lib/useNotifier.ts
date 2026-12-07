@@ -158,6 +158,7 @@ function lockScreenText(item: PendingNotification): [title: string, body: string
     rsvp_nudge: `${who} is waiting on your answer for ${what}`,
 
     event_cancelled: `${what} was cancelled`,
+    event_changed: `${who} changed the time or place of ${what}`,
     event_deleted_by_owner: `${who} deleted ${what}`,
     suggestion_received: `${who} suggested a change to ${what}`,
     suggestion_accepted: `Your change to ${what} was accepted`,
