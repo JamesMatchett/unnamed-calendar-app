@@ -5,6 +5,7 @@ import { Alert, Pressable, ScrollView, Text, View } from "react-native";
 
 import { PersonRowItem } from "@/components/PersonRowItem";
 import { SearchBar } from "@/components/SearchBar";
+import { keyboardScroll } from "@/components/form";
 import { Card, EmptyState, Muted } from "@/components/ui";
 import {
   type FriendGrants,
@@ -156,7 +157,10 @@ export default function PeopleScreen() {
           ),
         }}
       />
-      <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.xl }}>
+      <ScrollView
+        contentContainerStyle={{ padding: space.lg, gap: space.xl }}
+        {...keyboardScroll}
+      >
         <View style={{ gap: space.sm }}>
           <Text style={{ ...type.label, color: t.color.textMuted }}>
             Waiting for you

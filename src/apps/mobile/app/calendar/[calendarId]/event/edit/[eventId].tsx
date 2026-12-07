@@ -11,6 +11,7 @@ import {
   SegmentedGroup,
   TextField,
   ToggleRow,
+  keyboardScroll,
 } from "@/components/form";
 import { Cover, CoverPlaceholder } from "@/components/Cover";
 import { SlotDialog } from "@/components/SlotDialog";
@@ -241,7 +242,7 @@ export default function EditEventScreen() {
     <>
       <ScrollView
         contentContainerStyle={{ padding: space.lg, gap: space.xl }}
-        keyboardShouldPersistTaps="handled"
+        {...keyboardScroll}
       >
         <Field label="Called">
           <TextField
