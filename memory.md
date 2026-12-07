@@ -779,6 +779,18 @@ and `terraform.tfvars`, the repository variables and GitHub Environments.
 
 ### Done since
 
+- **The keyboard gets out of the way** (7 December, from the owner's notes on build 7,
+  phone only). Two faults. A form with the keyboard up could not be scrolled clear of it
+  and nothing put it away, so the ticket link at the foot of the event form was typed
+  blind; and the place sheet, being shorter than the keyboard, vanished behind it whole
+  the moment its search box was tapped. Now dragging any page that has a text field puts
+  the keyboard away, the page scrolls clear of it, and the two sheets with a search box
+  (place, invite people) ride above it. One set of scroll view props, `keyboardScroll`,
+  and one wrapper, `AboveKeyboard`, both in `src/apps/mobile/src/components/form.tsx`; a
+  new screen with a text field should take them. Seen on a signed-out iPhone 17
+  simulator: the event form (drag, and the ticket link) and the place sheet. NOT seen:
+  the invite sheet, the other forms (same props), a real phone, Android.
+
 - **One-off events are drawn in My own plans** (6 December, decision 52; Architecture §7.1
   "Where it is drawn"). The owner redesigned one-off events on top of decision 50: the
   event shows in each guest's own plans, anybody invited can invite others, and it can be

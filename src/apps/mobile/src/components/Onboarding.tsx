@@ -480,6 +480,7 @@ function Identity({
         ref={scroller}
         contentContainerStyle={{ padding: space.lg, paddingTop: space.xxl * 2, gap: space.md }}
         keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
       >
         <View style={{ gap: space.xs, paddingBottom: space.md }}>
           <Text style={{ ...type.title, color: t.color.text }}>
