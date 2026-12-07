@@ -32,7 +32,9 @@ export type MemberResult =
  *
  * `wasRemoved` persists across a rejoin, so a removed person is forced through
  * approval next time whatever the calendar's setting (§8.4). Leaving does not
- * set it; walking out is not being thrown out.
+ * set it; walking out is not being thrown out. An owner's removal of somebody
+ * who has already walked out does: the owner asked for them to be kept out,
+ * and their having gone a moment sooner does not answer that.
  */
 export async function removeMember(
   table: string,
@@ -60,6 +62,9 @@ export async function removeMember(
       TableName: table,
       KeyConditionExpression: "PK = :pk AND begins_with(SK, :prefix)",
       ExpressionAttributeValues: { ":pk": calendarPk(calendarId), ":prefix": SK_PREFIX.member },
+      // Somebody let back in a moment ago must be found in, or removing them
+      // would be answered as done with them still there.
+      ConsistentRead: true,
     }),
   );
   const members = (page.Items ?? []) as MembershipItem[];
@@ -73,21 +78,34 @@ export async function removeMember(
     if (!isOwner(access.membership)) {
       return { ok: false, status: 403, detail: "only an owner may remove somebody" };
     }
-    if (target === undefined || target.status !== "active") {
-      if (target === undefined) return { ok: false, status: 404, detail: "not a member" };
-      // Nobody to remove. Success, because the queue retries until it is.
-      // But what would bring them back still goes: a removal that stopped
-      // before its last step is finished by its repeat, and an owner who
-      // asked somebody back and thinks better of it has a way to say so.
-      await db.send(
-        new DeleteCommand({
-          TableName: table,
-          Key: { PK: calendarPk(calendarId), SK: SK.joinRequest(userId) },
-        }),
-      );
-      await forgetInvites(table, userId, calendarId, db);
+    if (target === undefined) return { ok: false, status: 404, detail: "not a member" };
+    if (target.status === "removed") {
+      // Removed already. Success, because the queue retries until it is, and
+      // a removal that stopped before its last step is finished by its
+      // repeat: what is left from before the mark still goes. What was done
+      // SINCE, knowing of the removal, stays: a request at the door that
+      // says they were removed, and an owner's ask back. This removal may be
+      // an old one, queued on another phone before either, and it is not an
+      // answer to them.
+      try {
+        await db.send(
+          new DeleteCommand({
+            TableName: table,
+            Key: { PK: calendarPk(calendarId), SK: SK.joinRequest(userId) },
+            ConditionExpression: "attribute_not_exists(#marked) OR #marked <> :yes",
+            ExpressionAttributeNames: { "#marked": "previouslyRemoved" },
+            ExpressionAttributeValues: { ":yes": true },
+          }),
+        );
+      } catch (cause) {
+        if ((cause as { name?: string }).name !== "ConditionalCheckFailedException") throw cause;
+      }
+      await forgetInvites(table, userId, calendarId, db, target);
       return { ok: true, membership: target };
     }
+    // Somebody who left is removed like anybody else. They walked out before
+    // the owner's removal arrived, and the owner still means them kept out:
+    // answered as done with no mark, any guest could ask them straight back.
     if (isOwner(target)) {
       return { ok: false, status: 403, detail: "an owner cannot be removed; demote them first" };
     }
@@ -124,21 +142,21 @@ export async function removeMember(
         // so walking out cannot wipe the mark of having been thrown out.
         UpdateExpression: self
           ? "SET #status = :status, #at = :now REMOVE GSI1PK, GSI1SK"
-          : "SET #status = :status, #at = :now, #wasRemoved = :yes REMOVE GSI1PK, GSI1SK",
-        // Only an active membership ends. The reads above are not consistent,
-        // and without this a leave sent as an owner removes the same person
-        // would land second and record a removal as a departure.
-        ConditionExpression: "#status = :active",
+          : "SET #status = :status, #at = :now, #wasRemoved = :yes REMOVE GSI1PK, GSI1SK, #leftAt",
+        // Only an active membership is left. Without this a leave sent as an
+        // owner removes the same person would land second and record a
+        // removal as a departure. A removal also ends one that was left.
+        ConditionExpression: self ? "#status = :active" : "#status IN (:active, :left)",
         ExpressionAttributeNames: {
           "#status": "status",
           "#at": self ? "leftAt" : "removedAt",
-          ...(self ? {} : { "#wasRemoved": "wasRemoved" }),
+          ...(self ? {} : { "#wasRemoved": "wasRemoved", "#leftAt": "leftAt" }),
         },
         ExpressionAttributeValues: {
           ":status": status,
           ":now": now,
           ":active": "active",
-          ...(self ? {} : { ":yes": true }),
+          ...(self ? {} : { ":yes": true, ":left": "left" }),
         },
         ReturnValues: "ALL_NEW",
       }),

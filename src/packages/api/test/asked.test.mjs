@@ -33,6 +33,7 @@ const {
   inviteLink,
   joinByInvite,
   keptInvites,
+  previewInvite,
   putProfile,
   removeMember,
   route,
@@ -778,6 +779,14 @@ test("the counts on calendars asked to are read together, and each stops after t
   const big = listed.find((i) => i.calendarId === ids[0]);
   assert.ok(big.eventCount > 0 && big.eventCount < 12, `counted ${big.eventCount}`);
   assert.equal(big.memberCount, 1);
+
+  // The same for what its link shows to whoever opens it.
+  const link = await inviteLink(TABLE, ids[0], JAMES, NOW, db);
+  counted.clear();
+  const shown = await previewInvite(TABLE, link.link.token, SARAH, watching);
+  assert.equal(shown.ok, true);
+  assert.equal(counted.get(`${calendarPk(ids[0])} EVENT#`), 3);
+  assert.equal(counted.get(`${calendarPk(ids[0])} MEMBER#`), 1);
 });
 
 test("a link to a calendar whose id is not an id lets nobody in", async () => {
@@ -852,7 +861,7 @@ test("an approval that arrives late does not answer a request made since by some
   }
 });
 
-test("an approval held while she is let in, removed and asks again does not let her in", async () => {
+test("an approval that starts after she was let in, removed and asked again does not let her in", async () => {
   await trip();
   const first = await sarahAsks(NOW);
   const slow = heldAt(readsMember(SARAH));
@@ -925,4 +934,112 @@ test("a create that stopped halfway is still finished by its repeat, and a new i
   assert.equal((await createCalendar(TABLE, mine, JAMES, "James", NEW, NOW, db)).created, true);
   await db.send(new DeleteCommand({ TableName: TABLE, Key: { PK: calendarPk(mine), SK: SK.meta() } }));
   assert.equal((await createCalendar(TABLE, mine, JAMES, "James", NEW, LATER, db)).created, true);
+});
+
+// --- what a seventh review found ------------------------------------------------
+
+test("removing again somebody already removed takes what was left from before, and leaves what was done since", async () => {
+  await trip();
+  await sarahAsks(NOW);
+  assert.equal((await approveJoin(TABLE, TRIP, JAMES, SARAH, NOW, db)).ok, true);
+  assert.equal((await removeMember(TABLE, TRIP, JAMES, SARAH, "removed", NOW, db)).ok, true);
+
+  // A request from before the removal, as one that stopped halfway leaves
+  // it: it does not say she was removed. The removal said again takes it.
+  const link = await inviteLink(TABLE, TRIP, JAMES, NOW, db);
+  await db.send(
+    new PutCommand({
+      TableName: TABLE,
+      Item: {
+        PK: calendarPk(TRIP),
+        SK: SK.joinRequest(SARAH),
+        entityType: "joinRequest",
+        calendarId: TRIP,
+        userId: SARAH,
+        displayName: "Sarah",
+        requestedAt: NOW,
+        previouslyRemoved: false,
+        viaInviteToken: link.link.token,
+      },
+    }),
+  );
+  assert.equal((await removeMember(TABLE, TRIP, JAMES, SARAH, "removed", LATER, db)).ok, true);
+  assert.equal(await request(TRIP, SARAH), undefined);
+
+  // She asks again, and James asks her back by name. Both know of the
+  // removal. A removal from another phone, made before either, takes neither.
+  await sarahAsks(LATER);
+  assert.equal((await request(TRIP, SARAH)).previouslyRemoved, true);
+  assert.equal((await inviteByHandle(TABLE, TRIP, JAMES, "sarah", LATER, db, SARAH, true)).ok, true);
+  const late = await removeMember(TABLE, TRIP, JAMES, SARAH, "removed", LATER, db);
+  assert.deepEqual([late.ok, late.membership.status], [true, "removed"]);
+  assert.equal((await request(TRIP, SARAH)).previouslyRemoved, true);
+  assert.deepEqual((await invites(TRIP, SARAH)).map((i) => [i.invitedBy, i.askedBack]), [[JAMES, 1]]);
+  assert.equal((await approveJoin(TABLE, TRIP, JAMES, SARAH, LATER, db)).ok, true);
+  assert.equal((await member(TRIP, SARAH)).status, "active");
+});
+
+test("an approval that read somebody as gone does not bring them back once an owner has removed them", async () => {
+  await trip();
+  await sarahAsks(NOW);
+  assert.equal((await approveJoin(TABLE, TRIP, JAMES, SARAH, NOW, db)).ok, true);
+  // She leaves, and asks to come back. Nobody has removed her.
+  assert.equal((await removeMember(TABLE, TRIP, SARAH, SARAH, "left", NOW, db)).ok, true);
+  const asked = await sarahAsks(LATER);
+  assert.equal((await request(TRIP, SARAH)).previouslyRemoved, false);
+
+  // James's approval has read all that, and is held as it goes to let her
+  // in. From another phone he removes her: she had left, so nothing has let
+  // her in between, and the count is as the approval read it.
+  const slow = heldAt(
+    (command) => command.input?.Key?.SK === SK.member(SARAH) && command.input?.UpdateExpression !== undefined,
+  );
+  const approving = approveJoin(TABLE, TRIP, JAMES, SARAH, LATER, slow.client, asked);
+  await slow.there;
+  const removal = await removeMember(TABLE, TRIP, JAMES, SARAH, "removed", LATER, db);
+  assert.deepEqual([removal.membership.status, removal.membership.wasRemoved], ["removed", true]);
+  slow.release();
+
+  const late = await approving;
+  assert.deepEqual([late.ok, late.status], [false, 404]);
+  const now = await member(TRIP, SARAH);
+  assert.deepEqual([now.status, now.wasRemoved, now.admissions], ["removed", true, 1]);
+  // The removal took her request, and one made now says she was removed.
+  assert.equal(await request(TRIP, SARAH), undefined);
+  await sarahAsks(LATER);
+  assert.equal((await request(TRIP, SARAH)).previouslyRemoved, true);
+});
+
+test("somebody removed and asked by name to a calendar is listed only for an ask back, and still waits at the door", async () => {
+  await trip();
+  await sarahAsks(NOW);
+  assert.equal((await approveJoin(TABLE, TRIP, JAMES, SARAH, NOW, db)).ok, true);
+  assert.equal((await removeMember(TABLE, TRIP, JAMES, SARAH, "removed", NOW, db)).ok, true);
+  // An invite of James's that says nothing of the removal.
+  await db.send(
+    new PutCommand({
+      TableName: TABLE,
+      Item: {
+        PK: userPk(SARAH),
+        SK: SK.pendingInviteForUser(TRIP, JAMES),
+        entityType: "pendingInvite",
+        calendarId: TRIP,
+        userId: SARAH,
+        invitedBy: JAMES,
+        invitedAt: NOW,
+      },
+    }),
+  );
+  assert.deepEqual(await waitingCalendarInvites(TABLE, SARAH, db), []);
+  assert.equal((await acceptInvite(TABLE, TRIP, SARAH, "Sarah", LATER, db)).status, 404);
+  assert.equal(await request(TRIP, SARAH), undefined);
+
+  assert.equal((await inviteByHandle(TABLE, TRIP, JAMES, "sarah", LATER, db)).ok, true);
+  assert.deepEqual(
+    (await waitingCalendarInvites(TABLE, SARAH, db)).map((i) => [i.calendarId, i.requiresApproval]),
+    [[TRIP, true]],
+  );
+  assert.equal((await acceptInvite(TABLE, TRIP, SARAH, "Sarah", LATER, db)).outcome, "requested");
+  assert.equal((await request(TRIP, SARAH)).previouslyRemoved, true);
+  assert.equal((await member(TRIP, SARAH)).status, "removed");
 });

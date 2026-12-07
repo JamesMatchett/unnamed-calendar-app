@@ -429,6 +429,14 @@ export interface PendingInviteItem extends BaseItem {
   readonly invitedAt: Instant;
   /** Present only on the known-user form; the email form is keyed by hash. */
   readonly userId?: UserId;
+  /**
+   * On an owner's invite to somebody who had been removed: the person's count
+   * of admissions as the ask read it. It is what makes the invite an ask
+   * BACK, made knowing of that removal, and it is checked when the invite is
+   * used: an invite without it, or with another number, is not what lets
+   * somebody removed back in (`standing` in the API's invites).
+   */
+  readonly askedBack?: number;
 }
 
 /**

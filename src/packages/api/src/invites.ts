@@ -532,6 +532,12 @@ export async function previewInvite(
  * is what it was before the count and is kept: it does not depend on the
  * caller having passed what it read.
  *
+ * A removal is allowed for only by a caller that SAW it. An owner's removal
+ * of somebody who had already left marks them with no admission in between
+ * (removeMember), so the count alone does not show it. An approval that read
+ * the person as never removed is not what brings them back once they have
+ * been, whatever its caller allows for.
+ *
  * The caller must have read `seen` BEFORE whatever it then found to act on
  * (the invite, or the request at the door). A removal takes those away
  * before it marks the person, so a record read first is either from before
@@ -550,6 +556,7 @@ async function admit(
   db: DynamoDBDocumentClient,
 ): Promise<MembershipItem | null> {
   if (isOwnPlansCalendarId(calendarId)) return null;
+  const allowsForRemoval = removedIsFine && seen?.wasRemoved === true;
 
   const key = { PK: calendarPk(calendarId), SK: SK.member(userId) };
   const index = GSI1_KEYS.membership(userId, calendarId);
@@ -598,7 +605,7 @@ async function admit(
     "#leftAt": "leftAt",
     "#removedAt": "removedAt",
     "#admissions": "admissions",
-    ...(removedIsFine ? {} : { "#wasRemoved": "wasRemoved" }),
+    ...(allowsForRemoval ? {} : { "#wasRemoved": "wasRemoved" }),
   };
   // A record from before the count has none, and is seen as having none.
   const seenAdmissions = seen?.admissions;
@@ -610,7 +617,7 @@ async function admit(
     ":gsi1pk": index.GSI1PK,
     ":gsi1sk": index.GSI1SK,
     ...(seenAdmissions === undefined ? {} : { ":seen": seenAdmissions }),
-    ...(removedIsFine ? {} : { ":removed": true }),
+    ...(allowsForRemoval ? {} : { ":removed": true }),
   };
   const asSeen =
     seenAdmissions === undefined ? "attribute_not_exists(#admissions)" : "#admissions = :seen";
@@ -634,7 +641,7 @@ async function admit(
         TableName: table,
         Key: key,
         UpdateExpression: `SET ${sets.join(", ")} REMOVE #leftAt, #removedAt ADD #admissions :one`,
-        ConditionExpression: removedIsFine
+        ConditionExpression: allowsForRemoval
           ? `#status <> :active AND ${asSeen}`
           : `#status <> :active AND ${asSeen} AND (attribute_not_exists(#wasRemoved) OR #wasRemoved <> :removed)`,
         ExpressionAttributeNames: names,
@@ -1136,6 +1143,15 @@ export async function inviteByHandle(
     if (!(await spendNonFriendInvite(table, actor, now, db))) return TOO_MANY;
   }
 
+  // What this ask knew goes on the invite, and is checked when the invite is
+  // USED (`standing`): an ask back is one whose reading above found the
+  // person removed, and it carries the count of admissions that reading
+  // found. Nothing that happens between here and their yes can then make an
+  // invite into an ask back: not the person being let in and removed while
+  // this was on its way, and not a removal's taking-away arriving a moment
+  // before or after the write. Only an owner gets this far for somebody who
+  // has been removed.
+  const askBack = theirs?.wasRemoved === true;
   const invite: PendingInviteItem = {
     PK: userPk(holder.userId),
     SK: SK.pendingInviteForUser(calendarId, actor),
@@ -1144,38 +1160,44 @@ export async function inviteByHandle(
     userId: holder.userId,
     invitedBy: actor,
     invitedAt: now,
+    ...(askBack ? { askedBack: theirs.admissions ?? 0 } : {}),
   };
   try {
     // The asker's own, and only if they have none: the first stands, with
-    // the time it was first made.
+    // the time it was first made. An ask back replaces whatever of theirs is
+    // there, since an invite of theirs from before the removal says nothing
+    // of it and would not be one.
     await db.send(
       new PutCommand({
         TableName: table,
         Item: invite,
-        ConditionExpression: "attribute_not_exists(SK)",
+        ...(askBack ? {} : { ConditionExpression: "attribute_not_exists(SK)" }),
       }),
     );
   } catch (cause) {
     if (!isConditionFailure(cause)) throw cause;
   }
-  // The same, for an ask that was already here when the removal happened:
-  // the record was read above, and the person may have been removed between
-  // that reading and the writing. So it is read again now the invite is
-  // written. Written first and read second because a removal marks the
-  // person and THEN takes away their invites a second time (removeMember):
-  // an invite that was not taken away was written after the mark, and this
-  // reading comes after the writing. Told from a removal already known by
-  // the count of times let in, which only another admission moves.
+  // The person may have been removed between the reading above and the
+  // writing. The invite is then worth nothing to them, which is what keeps
+  // them out; this second reading is so that whoever asked is TOLD, and is
+  // not left looking at "Invited". Their own invite goes, since it could
+  // never be used.
   const since = await read<MembershipItem>(table, calendarPk(calendarId), SK.member(holder.userId), db);
-  if (
-    since?.status === "removed" &&
-    (theirs?.status !== "removed" || theirs.admissions !== since.admissions)
-  ) {
+  if (since?.wasRemoved === true && !isActiveMember(since) && !madeKnowing(invite, since)) {
     await db.send(new DeleteCommand({ TableName: table, Key: { PK: invite.PK, SK: invite.SK } }));
     return REMOVED_SINCE;
   }
   return { ok: true, invited: { ...invited, state: "invited" } };
 }
+
+/**
+ * Whether an invite was made knowing of the removal now on its person's
+ * record: it says so, with the count of admissions its ask read, and the
+ * record still holds that count. Let in and removed again since, and the
+ * count has moved; made before any removal, and it says nothing.
+ */
+export const madeKnowing = (invite: PendingInviteItem, theirs: MembershipItem): boolean =>
+  invite.askedBack !== undefined && invite.askedBack === (theirs.admissions ?? 0);
 
 /**
  * Take a place among the few things one person may ask another to while
@@ -1237,9 +1259,11 @@ async function keepPlace(
  * way, which is also how whoever made the event withdraws a guest's invites.
  *
  * And somebody who was removed from the event is let back by its maker's
- * invite and nobody else's (inviteByHandle says why). It is checked here as
- * well as where the invite is made, so that it holds whatever order the
- * asking and the removing happened in.
+ * invite and nobody else's (inviteByHandle says why), and by that only if it
+ * was made knowing of the removal (`madeKnowing`). It is checked HERE, where
+ * the invite is used and where it is listed, and not only where it is made
+ * or when a removal tidies up, so that it holds whatever order the asking
+ * and the removing happened in and however close together.
  */
 async function standing(
   table: string,
@@ -1266,7 +1290,7 @@ async function standing(
   ]);
   if (calendar === undefined || calendar.status !== "active") return null;
   if (asker === undefined || !isActiveMember(asker)) return null;
-  if (prior?.wasRemoved === true && !isOwner(asker)) return null;
+  if (prior?.wasRemoved === true && (!isOwner(asker) || !madeKnowing(invite, prior))) return null;
   if (!oneOff) {
     // An ordinary calendar (decision 58): the invite is worth something
     // while whoever made it may still hand out the calendar's link. So an
@@ -1421,14 +1445,24 @@ const forgetThese = (
     db.send(new DeleteCommand({ TableName: table, Key: { PK: invite.PK, SK: invite.SK } })),
   );
 
-/** Take away every invite somebody has to one calendar, whoever made each. */
+/**
+ * Take away every invite somebody has to one calendar, whoever made each.
+ * Given the record of somebody removed, those made knowing of that removal
+ * are left: they are what an owner did about it afterwards.
+ */
 export async function forgetInvites(
   table: string,
   invitee: UserId,
   calendarId: CalendarId,
   db: DynamoDBDocumentClient,
+  removed?: MembershipItem,
 ): Promise<void> {
-  await forgetThese(table, await invitesFor(table, invitee, db, calendarId), db);
+  const theirs = await invitesFor(table, invitee, db, calendarId);
+  await forgetThese(
+    table,
+    removed === undefined ? theirs : theirs.filter((invite) => !madeKnowing(invite, removed)),
+    db,
+  );
 }
 
 /**
@@ -1790,10 +1824,10 @@ export async function acceptInvite(
     displayName,
     { invitedBy: invite.invitedBy },
     prior,
-    // Somebody removed is let in here only by an owner's own invite, which
-    // `standing` has just checked. That is the removal read above. Let in
-    // and removed again since that reading is a different matter, and is
-    // refused (admit).
+    // Somebody removed is let in here only by an owner's own invite, made
+    // knowing of the removal, which `standing` has just checked. That is
+    // the removal read above. Let in and removed again since that reading
+    // is a different matter, and is refused (admit).
     prior?.wasRemoved === true,
     now,
     db,
