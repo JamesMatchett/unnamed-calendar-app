@@ -382,6 +382,27 @@ export async function whoIs(
 }
 
 /**
+ * Whether this person has said that anybody may ask them to an event
+ * (decision 56).
+ *
+ * Read on its own and never carried on a `Person`, so that no answer about
+ * somebody can come to include it by accident. The one place it is allowed to
+ * show is the refusal of an invite, which the owner chose (decision 57).
+ *
+ * A consistent read: somebody who has just switched it off is not asked on
+ * the strength of a copy that has not caught up. And exactly `true`, as `view`
+ * reads it, so that nothing else stored there could count as a yes.
+ */
+export async function takesInvitesFromAnybody(
+  table: string,
+  userId: UserId,
+  db: DynamoDBDocumentClient,
+): Promise<boolean> {
+  const profile = await readProfileNow(table, userId, db);
+  return profile?.openInvites === true;
+}
+
+/**
  * Whose handle this is, or null.
  *
  * The claim says who took the handle and the profile says whether they still

@@ -12,16 +12,19 @@ import { TABLE, freshTable } from "./table.mjs";
  *
  * This is a second way to become a member of something another person made,
  * so what is tested is who can use it: only somebody in the event can ask
- * (its maker, or a guest who has said yes: decision 53), only the person
- * asked can say yes, an invite is worth nothing once the event behind it or
+ * (its maker, or a guest who has said yes: decision 53), only a friend can
+ * be asked unless the person has said anybody may (decision 57), only the
+ * person asked can say yes, an invite is worth nothing once the event behind it or
  * the person who made it has gone, somebody removed comes back by the maker's
  * asking alone, and none of it works for an ordinary calendar or a person's
  * own plans.
  */
 
 const {
+  acceptFriend,
   acceptInvite,
   accessTo,
+  askFriend,
   createCalendar,
   createEvent,
   declineInvite,
@@ -35,6 +38,7 @@ const {
   listCalendars,
   previewInvite,
   putProfile,
+  removeFriend,
   removeMember,
   replaceInviteLink,
   route,
@@ -45,6 +49,9 @@ const {
 const JAMES = "01USERJAMES00000000000000";
 const SARAH = "01USERSARAH00000000000000";
 const LUKE = "01USERLUKE000000000000000";
+/** Somebody with a handle who is nobody's friend. */
+const MAYA = "01USERMAYA000000000000000";
+const OMAR = "01USEROMAR000000000000000";
 const DINNER_CAL = "ONE01CALDINNER00000000000000";
 const DRINKS_CAL = "ONE01CALDRINKS00000000000000";
 const TRIP = "01CALTRIP0000000000000000";
@@ -86,7 +93,19 @@ beforeEach(async () => {
   await putProfile(TABLE, JAMES, { displayName: "James", handle: "james" }, NOW, db);
   await putProfile(TABLE, SARAH, { displayName: "Sarah", handle: "sarah" }, NOW, db);
   await putProfile(TABLE, LUKE, { displayName: "Luke", handle: "luke" }, NOW, db);
+  // And each a friend of the other two, because only a friend can be asked
+  // (decision 57). The tests of that rule are at the end, with people who
+  // are not.
+  await befriend(JAMES, "sarah", SARAH);
+  await befriend(JAMES, "luke", LUKE);
+  await befriend(SARAH, "luke", LUKE);
 });
+
+/** One asks and the other says yes. */
+async function befriend(asker, handle, asked) {
+  assert.equal((await askFriend(TABLE, asker, handle, NOW, db)).ok, true);
+  assert.equal((await acceptFriend(TABLE, asked, asker, NOW, db)).ok, true);
+}
 
 afterEach(() => {
   useClient(undefined);
@@ -609,6 +628,8 @@ test("somebody removed is asked back by whoever made the event, and by no guest"
   const guest = await inviteByHandle(TABLE, DINNER_CAL, SARAH, "luke", LATER, db);
   assert.equal(guest.ok, false);
   assert.equal(guest.status, 403);
+  // Sarah and Luke are friends, so this is the removal and not that rule.
+  assert.equal(guest.reason, undefined);
   assert.equal(await invite(DINNER_CAL, LUKE), undefined);
 
   // The same invite turning up some other way is still worth nothing.
@@ -722,6 +743,184 @@ test("the routes ask, list, accept and decline, and say one thing to a stranger"
     // No token, no route: the authoriser is what says who is asking.
     const anonymous = await route({ version: "2.0", routeKey: "GET /v1/me/invites", requestContext: {} });
     assert.equal(anonymous.statusCode, 401);
+  } finally {
+    delete process.env.CALDER_TABLE;
+  }
+});
+
+// --- who may be asked (decision 57) ----------------------------------------------
+//
+// A friend, or somebody who has said anybody may ask them. Everything above
+// is between three friends; these are about people who are not.
+
+const FRIENDS_ONLY = {
+  ok: false,
+  status: 403,
+  reason: "friends_only",
+  detail: "they only take invites from friends",
+};
+
+const maya = () => putProfile(TABLE, MAYA, { displayName: "Maya", handle: "maya" }, NOW, db);
+
+test("somebody who is not a friend is not asked, and the refusal names nobody", async () => {
+  await dinner();
+  await maya();
+
+  const asked = await inviteByHandle(TABLE, DINNER_CAL, JAMES, "maya", NOW, db);
+  // The whole answer: why, and no id or name of the person it is about.
+  assert.deepEqual(asked, FRIENDS_ONLY);
+  assert.equal(await invite(DINNER_CAL, MAYA), undefined);
+  assert.deepEqual(await waitingInvites(TABLE, MAYA, db), []);
+});
+
+test("a request nobody answered, or one that was ignored, is not friendship", async () => {
+  await dinner();
+  await maya();
+  await putProfile(TABLE, OMAR, { displayName: "Omar", handle: "omar" }, NOW, db);
+
+  // James has asked Maya. Only his side exists.
+  assert.equal((await askFriend(TABLE, JAMES, "maya", NOW, db)).ok, true);
+  assert.deepEqual(await inviteByHandle(TABLE, DINNER_CAL, JAMES, "maya", NOW, db), FRIENDS_ONLY);
+
+  // She ignores it. He is not told, and is no nearer.
+  await removeFriend(TABLE, MAYA, JAMES, LATER, db);
+  assert.deepEqual(await inviteByHandle(TABLE, DINNER_CAL, JAMES, "maya", LATER, db), FRIENDS_ONLY);
+
+  // Omar has asked James, who has not answered: being asked is not a yes
+  // from the person asked, so James cannot invite Omar on the strength of it.
+  assert.equal((await askFriend(TABLE, OMAR, "james", NOW, db)).ok, true);
+  assert.deepEqual(await inviteByHandle(TABLE, DINNER_CAL, JAMES, "omar", NOW, db), FRIENDS_ONLY);
+  assert.equal(await invite(DINNER_CAL, OMAR), undefined);
+
+  // Once he says yes they are friends, and the same asking is taken.
+  assert.equal((await acceptFriend(TABLE, JAMES, OMAR, LATER, db)).ok, true);
+  const now = await inviteByHandle(TABLE, DINNER_CAL, JAMES, "omar", LATER, db);
+  assert.equal(now.ok, true);
+  assert.equal((await invite(DINNER_CAL, OMAR)).invitedBy, JAMES);
+});
+
+test("somebody who lets anyone invite them can be asked by a stranger, until they stop", async () => {
+  await dinner();
+  await maya();
+
+  // The setting is the invited person's. James having it on is about who may
+  // ask James.
+  await putProfile(TABLE, JAMES, { openInvites: true }, NOW, db);
+  assert.deepEqual(await inviteByHandle(TABLE, DINNER_CAL, JAMES, "maya", NOW, db), FRIENDS_ONLY);
+
+  await putProfile(TABLE, MAYA, { openInvites: true }, NOW, db);
+  const asked = await inviteByHandle(TABLE, DINNER_CAL, JAMES, "maya", NOW, db);
+  assert.equal(asked.ok, true);
+  assert.equal(asked.invited.state, "invited");
+  assert.equal((await invite(DINNER_CAL, MAYA)).invitedBy, JAMES);
+
+  // She says no and switches it off. The next asking is refused.
+  await declineInvite(TABLE, DINNER_CAL, MAYA, db);
+  await putProfile(TABLE, MAYA, { openInvites: false }, LATER, db);
+  assert.deepEqual(await inviteByHandle(TABLE, DINNER_CAL, JAMES, "maya", LATER, db), FRIENDS_ONLY);
+  assert.equal(await invite(DINNER_CAL, MAYA), undefined);
+});
+
+test("only a stored true lets a stranger ask", async () => {
+  await dinner();
+  await maya();
+  const profile = await get(userPk(MAYA), SK.profile());
+  for (const stored of ["true", 1, "yes", { on: true }]) {
+    await db.send(new PutCommand({ TableName: TABLE, Item: { ...profile, openInvites: stored } }));
+    assert.deepEqual(await inviteByHandle(TABLE, DINNER_CAL, JAMES, "maya", NOW, db), FRIENDS_ONLY);
+  }
+  assert.equal(await invite(DINNER_CAL, MAYA), undefined);
+});
+
+test("when a friendship ends so does the asking, whoever ended it", async () => {
+  await dinner();
+  // Asked while they were friends.
+  assert.equal((await inviteByHandle(TABLE, DINNER_CAL, JAMES, "sarah", NOW, db)).ok, true);
+
+  // Sarah unfriends James. He cannot ask her again...
+  await removeFriend(TABLE, SARAH, JAMES, LATER, db);
+  assert.deepEqual(await inviteByHandle(TABLE, DINNER_CAL, JAMES, "sarah", LATER, db), FRIENDS_ONLY);
+  // ...and the invite she already holds is hers still, to take or leave.
+  assert.equal((await invite(DINNER_CAL, SARAH)).invitedAt, NOW);
+  assert.equal((await waitingInvites(TABLE, SARAH, db)).length, 1);
+  assert.equal((await acceptInvite(TABLE, DINNER_CAL, SARAH, "Sarah", LATER, db)).ok, true);
+
+  // James unfriends Luke. It is not for James to ask him either: Luke's yes
+  // was to a friend.
+  await removeFriend(TABLE, JAMES, LUKE, LATER, db);
+  assert.deepEqual(await inviteByHandle(TABLE, DINNER_CAL, JAMES, "luke", LATER, db), FRIENDS_ONLY);
+  assert.equal(await invite(DINNER_CAL, LUKE), undefined);
+});
+
+test("somebody already in is said to be in, friend or not, and nothing is written", async () => {
+  await dinner();
+  await inviteByHandle(TABLE, DINNER_CAL, JAMES, "sarah", NOW, db);
+  await acceptInvite(TABLE, DINNER_CAL, SARAH, "Sarah", NOW, db);
+  await removeFriend(TABLE, SARAH, JAMES, LATER, db);
+
+  // Who is in the event is something anybody in it is shown.
+  const asked = await inviteByHandle(TABLE, DINNER_CAL, JAMES, "sarah", LATER, db);
+  assert.equal(asked.ok, true);
+  assert.equal(asked.invited.state, "member");
+  assert.equal(await invite(DINNER_CAL, SARAH), undefined);
+});
+
+test("somebody who may not ask is told that and nothing else", async () => {
+  await dinner();
+  for (const [handle, id, name] of [["sarah", SARAH, "Sarah"], ["luke", LUKE, "Luke"]]) {
+    await inviteByHandle(TABLE, DINNER_CAL, JAMES, handle, NOW, db);
+    await acceptInvite(TABLE, DINNER_CAL, id, name, NOW, db);
+  }
+  await removeMember(TABLE, DINNER_CAL, JAMES, LUKE, "removed", LATER, db);
+  await removeFriend(TABLE, LUKE, SARAH, LATER, db);
+
+  // Sarah is refused twice over: she is not Luke's friend, and he was removed
+  // by the event's maker. She hears the first, which is about her and him,
+  // and not the second.
+  assert.deepEqual(await inviteByHandle(TABLE, DINNER_CAL, SARAH, "luke", LATER, db), FRIENDS_ONLY);
+
+  // A stranger's asking does not disturb an invite that stands, either.
+  await maya();
+  await putProfile(TABLE, MAYA, { openInvites: true }, NOW, db);
+  assert.equal((await inviteByHandle(TABLE, DINNER_CAL, JAMES, "maya", NOW, db)).ok, true);
+  await putProfile(TABLE, MAYA, { openInvites: false }, LATER, db);
+  assert.deepEqual(await inviteByHandle(TABLE, DINNER_CAL, SARAH, "maya", LATER, db), FRIENDS_ONLY);
+  assert.equal((await invite(DINNER_CAL, MAYA)).invitedBy, JAMES);
+  assert.equal((await invite(DINNER_CAL, MAYA)).invitedAt, NOW);
+});
+
+test("the route says which refusal it is, and nothing about the person", async () => {
+  process.env.CALDER_TABLE = TABLE;
+  useClient(db);
+  try {
+    const ask = async (uid, handle) => {
+      const result = await route({
+        version: "2.0",
+        routeKey: "PUT /v1/calendars/{calendarId}/invited/{handle}",
+        pathParameters: { calendarId: DINNER_CAL, handle },
+        requestContext: { authorizer: { jwt: { claims: { sub: `sub-${uid}`, uid, name: uid } } } },
+      });
+      return { status: result.statusCode, body: JSON.parse(result.body) };
+    };
+    await dinner();
+    await maya();
+
+    assert.deepEqual(await ask(JAMES, "maya"), {
+      status: 403,
+      body: { error: "forbidden", reason: "friends_only", detail: "they only take invites from friends" },
+    });
+    // Not the same as nobody holding the handle, which stays a bare 404.
+    assert.deepEqual(await ask(JAMES, "nobody"), { status: 404, body: { error: "not_found" } });
+
+    // The other 403 carries no reason, so a phone can tell them apart.
+    for (const [handle, id, name] of [["sarah", SARAH, "Sarah"], ["luke", LUKE, "Luke"]]) {
+      await inviteByHandle(TABLE, DINNER_CAL, JAMES, handle, NOW, db);
+      await acceptInvite(TABLE, DINNER_CAL, id, name, NOW, db);
+    }
+    await removeMember(TABLE, DINNER_CAL, JAMES, LUKE, "removed", LATER, db);
+    const removed = await ask(SARAH, "luke");
+    assert.equal(removed.status, 403);
+    assert.equal("reason" in removed.body, false);
   } finally {
     delete process.env.CALDER_TABLE;
   }

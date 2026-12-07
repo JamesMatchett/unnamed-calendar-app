@@ -3,8 +3,8 @@
  *
  * Until this existed a friend request never left the phone that made it, so
  * the server could not tell a friend from a stranger and could not be asked
- * to. Nothing reads a friendship yet; `areFriends` is here for the rule on
- * who may invite whom, which is the next change.
+ * to. One rule reads a friendship: who may be asked to a one-off event
+ * (`inviteByHandle`, decision 57), which asks `areFriends`.
  *
  * WHAT IS KEPT. For each pair, at most one item on each side, in the
  * partition of the person whose side it is, and a list entry for a request:

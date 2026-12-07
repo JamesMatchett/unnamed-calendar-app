@@ -182,12 +182,16 @@ const ERROR_NAMES: Record<number, string> = {
  * against "not a member" tells a stranger whether an id is real (see
  * accessTo). So the reason for a 404 goes to the log and not to the caller.
  */
-function refused(status: number, detail: string): HttpResult {
+function refused(status: number, detail: string, reason?: string): HttpResult {
   if (status === 404) {
     console.info(JSON.stringify({ refused: 404, detail }));
     return json(404, { error: "not_found" });
   }
-  return json(status, { error: ERROR_NAMES[status] ?? "error", detail });
+  return json(status, {
+    error: ERROR_NAMES[status] ?? "error",
+    ...(reason === undefined ? {} : { reason }),
+    detail,
+  });
 }
 
 /**
@@ -582,7 +586,10 @@ export async function route(
         iso,
       );
       if (result.ok) return json(200, { invited: result.invited });
-      return refused(result.status, result.detail);
+      // The reason goes too: a 403 here is either "they only take invites
+      // from friends" or "only the maker asks back somebody removed", and the
+      // phone tells whoever asked which.
+      return refused(result.status, result.detail, result.reason);
     }
 
     // The caller's own invites that are still waiting for an answer.

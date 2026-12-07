@@ -78,7 +78,8 @@ import {
 
 import { type Granted, accessTo } from "./access.js";
 import { client } from "./db.js";
-import { holderOf } from "./profile.js";
+import { areFriends } from "./friends.js";
+import { holderOf, takesInvitesFromAnybody } from "./profile.js";
 
 const isConditionFailure = (cause: unknown): boolean =>
   cause instanceof Error && cause.name === "ConditionalCheckFailedException";
@@ -87,6 +88,11 @@ interface Fail<S extends number> {
   readonly ok: false;
   readonly status: S;
   readonly detail: string;
+  /**
+   * A word for the phone, where one status has two meanings and whoever asked
+   * should be told which (inviteByHandle).
+   */
+  readonly reason?: "friends_only";
 }
 
 /**
@@ -764,12 +770,27 @@ export type InviteByNameResult =
  * it has since left or been removed: that one is replaced, or the person
  * could never be asked again while it sat there.
  *
- * WHO CAN BE ASKED IS ANYBODY WITH A HANDLE. Friends are kept on the phone
- * and nowhere else, so the server cannot yet tell a friend from a stranger,
- * and this lets one account put an event's name and its own in front of any
- * other. What limits it today is that the person has to say yes for anything
- * to follow. It should be narrowed to accepted friends when friendship
- * reaches the server (§7.3).
+ * WHO CAN BE ASKED IS A FRIEND (decision 57), or somebody who has said that
+ * anybody may ask them (decision 56). Without this, one account could put an
+ * event's name and its own in front of any other, as often as it liked, and
+ * a handle is not hard to come by. Friendship is the question `areFriends`
+ * answers: each of the two has said yes to the other, so a request nobody
+ * answered, or one that was ignored, counts for nothing.
+ *
+ * The refusal says why, because the owner chose that it should (6 December
+ * 2026): a name that vanished from "Invited" with no reason would be read as
+ * a fault. What it gives away is that the handle is somebody's, which asking
+ * them to be friends already tells anyone, and that they have not switched
+ * on being asked by anybody. It carries no id and no name.
+ *
+ * It is asked after "they are already in", which is about the event and is
+ * something whoever asks can see for themselves, and before everything else,
+ * so that somebody who may not ask learns nothing more about the person.
+ *
+ * It is a rule about asking and is checked when somebody asks. An invite made
+ * while two people were friends still stands if they stop being friends: it
+ * is the invited person's by then, to accept or to decline, and it lets in
+ * nobody who was not asked.
  */
 export async function inviteByHandle(
   table: string,
@@ -803,6 +824,18 @@ export async function inviteByHandle(
     db,
   );
   if (isActiveMember(theirs)) return { ok: true, invited: { ...invited, state: "member" } };
+  // Friends first: it is the usual case, and the setting is then never read.
+  if (
+    !(await areFriends(table, actor, holder.userId, db)) &&
+    !(await takesInvitesFromAnybody(table, holder.userId, db))
+  ) {
+    return {
+      ok: false,
+      status: 403,
+      reason: "friends_only",
+      detail: "they only take invites from friends",
+    };
+  }
   if (theirs?.wasRemoved === true && !isOwner(access.membership)) {
     return {
       ok: false,
