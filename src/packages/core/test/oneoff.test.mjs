@@ -3,9 +3,11 @@ import { test } from "node:test";
 
 import {
   isAskableCalendarId,
+  isMintedId,
   isOneOffCalendarId,
   isOwnPlansCalendarId,
   newCalendarId,
+  newEventId,
   newOneOffCalendarId,
   ownPlansCalendarId,
 } from "../dist/ids.js";
@@ -76,5 +78,9 @@ test("an id that could leave its place in a path, or not fit in a key, is not", 
     [id],
   ]) {
     assert.equal(isAskableCalendarId(odd), false, String(odd).slice(0, 40));
+    // The same shape is asked of an event's id, which is also the phone's
+    // to make and also put in other people's paths.
+    assert.equal(isMintedId(odd), false, String(odd).slice(0, 40));
   }
+  for (let i = 0; i < 200; i += 1) assert.equal(isMintedId(newEventId()), true);
 });

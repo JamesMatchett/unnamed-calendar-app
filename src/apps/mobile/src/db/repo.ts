@@ -31,6 +31,7 @@ import {
   isActionable,
   isAskableCalendarId,
   isDeviceOnlyCover,
+  isMintedId,
   isOneOffCalendarId,
   newCalendarId,
   newEventId,
@@ -2241,9 +2242,10 @@ export function replaceWaitingInvites(invites: readonly WaitingInvite[]): void {
   db.withTransactionSync(() => {
     db.runSync("DELETE FROM event_invites WHERE invite_id LIKE ?", [`${SERVER_INVITE}%`]);
     for (const invite of invites) {
-      // The id comes from whoever made the event, and answering puts it in a
-      // path. One that is not an id is not kept (isAskableCalendarId).
-      if (!isAskableCalendarId(invite.calendarId)) continue;
+      // Both ids come from whoever made the event, and answering puts them
+      // in paths. An invite with one that is not an id is not kept
+      // (isMintedId). The server leaves such an invite out as well.
+      if (!isAskableCalendarId(invite.calendarId) || !isMintedId(invite.eventId)) continue;
       db.runSync(
         `INSERT INTO event_invites
            (invite_id, event_id, from_user, from_name, to_user, title, start_utc, end_utc,
