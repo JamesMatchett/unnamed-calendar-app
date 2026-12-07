@@ -680,7 +680,7 @@ async function push(
             reason === "friends_only"
               ? `&${asked.handle} only takes invites from friends.`
               : reason === "invite_cap"
-                ? `They haven't accepted your friend request yet, and ${KEPT_INVITES_MAX} invites are already waiting for them. You can invite them to more once they accept.`
+                ? `They haven't accepted your friend request yet, and you've already invited them to ${KEPT_INVITES_MAX} things. You can invite them to more once they accept.`
                 : reason === "owners_only"
                   ? "Only an owner can invite people to this calendar."
                   : isOneOffCalendarId(asked.calendarId)
