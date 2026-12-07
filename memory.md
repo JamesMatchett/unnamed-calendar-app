@@ -792,6 +792,48 @@ and `terraform.tfvars`, the repository variables and GitHub Environments.
   notification and had not answered when this was written. Seen on a signed-out iPhone
   17 simulator with the example data and all six Activity items unread: the bell shows 6
   where it showed 3, and no number once Activity has been opened. Not seen: a real phone.
+- **Event invites and calendar invites are apart on People** (7 December, decision 60).
+  From the owner's notes on build 7. The one "Waiting for you" list is now two sections,
+  "Event invites" and then "Calendar invites", each drawn only when it has something in
+  it; with no invites there is a single "Invites" heading and the line saying there are
+  none. A thin line now divides the invites from the search for people below them, which
+  the owner asked for on seeing the two sections. Drawing only, in `app/people.tsx`:
+  nothing stored, answered or counted changes.
+  This is one reading of "should be separate". The owner was asked whether separate
+  meant two sections or two places and had not answered when it was built, so two
+  sections on the screen they are already on was taken as the smallest version; moving
+  one kind elsewhere would be a further change.
+  Seen on a signed-out iPhone 17 simulator with the example data: one event invite under
+  the first heading, two calendar invites under the second, and the line above the
+  search. Not seen: a phone with no
+  invites, with only one kind, or a real phone.
+- **Search, in place on both tabs** (7 December, decision 59; Architecture §3.5 "Search").
+  From the owner's notes on build 7, and shaped by the owner while it was being built: a
+  search icon in the bar of each tab, next to Activity, that opens a field on the same
+  screen and never a new page. On Agenda it finds events by name or place. On Calendars it
+  finds calendars by name, then by who is in them, then by date, and lists matching events
+  last under "Events in your calendars". Phone only, over the local copy: no route, no
+  server change. The rules are `search.ts` in `@calder/core`, with tests; the screen half
+  is `Searchable`, which wraps each tab, and `searchOpen.ts`, which is how the icon in the
+  bar tells the tab. Seen on a signed-out iPhone 17 simulator with the example calendars:
+  "market" on Agenda, opening a result and coming back to the results, Cancel and the
+  icon closing it, and on Calendars "priya" (name, then "with Priya", then an event) and
+  "20 dec" (the calendar whose dates hold it). Not seen: a real phone, Android, a past
+  event under "Earlier", or more than fifty results. Noticed while testing and not looked
+  into: on the simulator the first tap on an icon at the right of the bar straight after
+  switching tab was sometimes ignored, the bell included, so it is not from this change.
+- **The keyboard gets out of the way** (7 December, from the owner's notes on build 7,
+  phone only). Two faults. A form with the keyboard up could not be scrolled clear of it
+  and nothing put it away, so the ticket link at the foot of the event form was typed
+  blind; and the place sheet, being shorter than the keyboard, vanished behind it whole
+  the moment its search box was tapped. Now dragging any page that has a text field puts
+  the keyboard away, the page scrolls clear of it, and the two sheets with a search box
+  (place, invite people) ride above it. One set of scroll view props, `keyboardScroll`,
+  and one wrapper, `AboveKeyboard`, both in `src/apps/mobile/src/components/form.tsx`; a
+  new screen with a text field should take them. Seen on a signed-out iPhone 17
+  simulator: the event form (drag, and the ticket link) and the place sheet. NOT seen:
+  the invite sheet, the other forms (same props), a real phone, Android.
+
 - **One-off events are drawn in My own plans** (6 December, decision 52; Architecture §7.1
   "Where it is drawn"). The owner redesigned one-off events on top of decision 50: the
   event shows in each guest's own plans, anybody invited can invite others, and it can be

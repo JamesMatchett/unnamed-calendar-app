@@ -4,7 +4,14 @@ import { Stack, useRouter } from "expo-router";
 import { useState } from "react";
 import { Alert, Image, Pressable, ScrollView, Text, View } from "react-native";
 
-import { Field, PrimaryButton, RowButton, TextField, ToggleRow } from "@/components/form";
+import {
+  Field,
+  PrimaryButton,
+  RowButton,
+  TextField,
+  ToggleRow,
+  keyboardScroll,
+} from "@/components/form";
 import { Card, Muted } from "@/components/ui";
 import type { FriendGrants } from "@/db/repo";
 import {
@@ -107,7 +114,7 @@ export default function ProfileScreen() {
       />
       <ScrollView
         contentContainerStyle={{ padding: space.lg, gap: space.xl }}
-        keyboardShouldPersistTaps="handled"
+        {...keyboardScroll}
       >
         <View style={{ alignItems: "center", gap: space.sm }}>
           <Pressable

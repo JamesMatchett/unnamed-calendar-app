@@ -1,10 +1,11 @@
 import { Ionicons } from "@expo/vector-icons";
 import { Stack, useRouter } from "expo-router";
 import { useEffect, useState } from "react";
-import { Alert, Pressable, ScrollView, Text, View } from "react-native";
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
 import { PersonRowItem } from "@/components/PersonRowItem";
 import { SearchBar } from "@/components/SearchBar";
+import { keyboardScroll } from "@/components/form";
 import { Card, EmptyState, Muted } from "@/components/ui";
 import {
   type FriendGrants,
@@ -156,134 +157,164 @@ export default function PeopleScreen() {
           ),
         }}
       />
-      <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.xl }}>
-        <View style={{ gap: space.sm }}>
-          <Text style={{ ...type.label, color: t.color.textMuted }}>
-            Waiting for you
-          </Text>
-
-          {/* One person asking you to one thing. Above the calendar invites
-              because it is dated: a coffee on Thursday goes stale in a way a
-              trip in June does not. */}
-          {eventInvites.map((inv) => (
-            <Card key={inv.invite_id} style={{ gap: space.md }}>
-              <View style={{ gap: 2 }}>
-                <Text style={{ ...type.heading, color: t.color.text }}>
-                  {inv.title}
-                </Text>
-                <Muted>
-                  {inv.from_name} asked you ·{" "}
-                  {/* The day as well as the time: this card is all somebody
-                      has to go on when they say yes or no. */}
-                  {formatDayShort(inv.local_wall.slice(0, 10), "UTC")} ·{" "}
-                  {formatEventTime({
-                    startUtc: inv.start_utc,
-                    endUtc: inv.end_utc ?? undefined,
-                    tz: inv.tz,
-                    localWall: inv.local_wall,
-                    precision: inv.precision,
-                  })}
-                  {inv.location_name ? ` · ${inv.location_name}` : ""}
-                </Muted>
-              </View>
-              <View style={{ flexDirection: "row", gap: space.sm }}>
-                <Pressable
-                  onPress={() => answerEvent(inv.invite_id, true)}
-                  accessibilityRole="button"
-                  style={{
-                    flex: 1,
-                    alignItems: "center",
-                    paddingVertical: space.md,
-                    borderRadius: radius.pill,
-                    backgroundColor: t.color.accentFill,
-                  }}
-                >
-                  <Text style={{ ...type.label, color: t.color.onAccent }}>
-                    I'm in
-                  </Text>
-                </Pressable>
-                <Pressable
-                  onPress={() => answerEvent(inv.invite_id, false)}
-                  accessibilityRole="button"
-                  style={{
-                    paddingHorizontal: space.xl,
-                    paddingVertical: space.md,
-                    borderRadius: radius.pill,
-                    borderWidth: 1,
-                    borderColor: t.color.border,
-                  }}
-                >
-                  <Text style={{ ...type.label, color: t.color.textMuted }}>
-                    Can't
-                  </Text>
-                </Pressable>
-              </View>
-              <Muted>
-                {serverInviteCalendar(inv.invite_id) === null
-                  ? "Saying yes puts it in your own plans."
-                  : "Saying yes puts it in your agenda."}
-              </Muted>
-            </Card>
-          ))}
-
-          {invites.length === 0 && eventInvites.length === 0 ? (
+      <ScrollView
+        contentContainerStyle={{ padding: space.lg, gap: space.xl }}
+        {...keyboardScroll}
+      >
+        {/* Two kinds of invite, each under its own heading (decision 60): being
+            asked to one evening and being asked into a shared calendar are
+            different sizes of yes, and in one list the only thing telling
+            them apart was the wording of a button. A heading with nothing
+            under it is left out, so somebody with one invite sees one
+            section, and with none they see a single line saying so. */}
+        {invites.length === 0 && eventInvites.length === 0 ? (
+          <View style={{ gap: space.sm }}>
+            <Text style={{ ...type.label, color: t.color.textMuted }}>Invites</Text>
             <Card>
               <Muted>No invitations right now.</Muted>
             </Card>
-          ) : (
-            invites.map((inv) => {
-              const range = formatDateRange(
-                inv.start_date ?? undefined,
-                inv.end_date ?? undefined,
-              );
-              return (
-                <Card key={inv.calendar_id} style={{ gap: space.md }}>
-                  <View style={{ gap: 2 }}>
-                    <Text style={{ ...type.heading, color: t.color.text }}>
-                      {inv.calendar_name}
-                    </Text>
-                    <Muted>
-                      {inv.invited_by_name} invited you ·{" "}
-                      {range ?? "Ongoing"} · {inv.event_count} events ·{" "}
-                      {inv.member_count} people
-                    </Muted>
-                  </View>
+          </View>
+        ) : null}
 
-                  <View style={{ flexDirection: "row", gap: space.sm }}>
-                    <Pressable
-                      onPress={() => answerCalendar(inv, true)}
-                      style={{
-                        flex: 1,
-                        alignItems: "center",
-                        paddingVertical: space.md,
-                        borderRadius: radius.pill,
-                        backgroundColor: t.color.accentFill,
-                      }}
-                    >
-                      <Text style={{ ...type.label, color: t.color.onAccent }}>
-                        {inv.requires_approval === 1 ? "Ask to join" : "Join"}
+        {eventInvites.length > 0 ? (
+          <View style={{ gap: space.sm }}>
+            <Text style={{ ...type.label, color: t.color.textMuted }}>
+              Event invites
+            </Text>
+
+            {/* One person asking you to one thing. Above the calendar invites
+                because it is dated: a coffee on Thursday goes stale in a way a
+                trip in June does not. */}
+            {eventInvites.map((inv) => (
+              <Card key={inv.invite_id} style={{ gap: space.md }}>
+                <View style={{ gap: 2 }}>
+                  <Text style={{ ...type.heading, color: t.color.text }}>
+                    {inv.title}
+                  </Text>
+                  <Muted>
+                    {inv.from_name} asked you ·{" "}
+                    {/* The day as well as the time: this card is all somebody
+                        has to go on when they say yes or no. */}
+                    {formatDayShort(inv.local_wall.slice(0, 10), "UTC")} ·{" "}
+                    {formatEventTime({
+                      startUtc: inv.start_utc,
+                      endUtc: inv.end_utc ?? undefined,
+                      tz: inv.tz,
+                      localWall: inv.local_wall,
+                      precision: inv.precision,
+                    })}
+                    {inv.location_name ? ` · ${inv.location_name}` : ""}
+                  </Muted>
+                </View>
+                <View style={{ flexDirection: "row", gap: space.sm }}>
+                  <Pressable
+                    onPress={() => answerEvent(inv.invite_id, true)}
+                    accessibilityRole="button"
+                    style={{
+                      flex: 1,
+                      alignItems: "center",
+                      paddingVertical: space.md,
+                      borderRadius: radius.pill,
+                      backgroundColor: t.color.accentFill,
+                    }}
+                  >
+                    <Text style={{ ...type.label, color: t.color.onAccent }}>
+                      I'm in
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => answerEvent(inv.invite_id, false)}
+                    accessibilityRole="button"
+                    style={{
+                      paddingHorizontal: space.xl,
+                      paddingVertical: space.md,
+                      borderRadius: radius.pill,
+                      borderWidth: 1,
+                      borderColor: t.color.border,
+                    }}
+                  >
+                    <Text style={{ ...type.label, color: t.color.textMuted }}>
+                      Can't
+                    </Text>
+                  </Pressable>
+                </View>
+                <Muted>
+                  {serverInviteCalendar(inv.invite_id) === null
+                    ? "Saying yes puts it in your own plans."
+                    : "Saying yes puts it in your agenda."}
+                </Muted>
+              </Card>
+            ))}
+          </View>
+        ) : null}
+
+        {invites.length > 0 ? (
+          <View style={{ gap: space.sm }}>
+            <Text style={{ ...type.label, color: t.color.textMuted }}>
+              Calendar invites
+            </Text>
+
+            {invites.map((inv) => {
+                const range = formatDateRange(
+                  inv.start_date ?? undefined,
+                  inv.end_date ?? undefined,
+                );
+                return (
+                  <Card key={inv.calendar_id} style={{ gap: space.md }}>
+                    <View style={{ gap: 2 }}>
+                      <Text style={{ ...type.heading, color: t.color.text }}>
+                        {inv.calendar_name}
                       </Text>
-                    </Pressable>
-                    <Pressable
-                      onPress={() => answerCalendar(inv, false)}
-                      style={{
-                        paddingHorizontal: space.xl,
-                        paddingVertical: space.md,
-                        borderRadius: radius.pill,
-                        borderWidth: 1,
-                        borderColor: t.color.border,
-                      }}
-                    >
-                      <Text style={{ ...type.label, color: t.color.textMuted }}>
-                        Decline
-                      </Text>
-                    </Pressable>
-                  </View>
-                </Card>
-              );
-            })
-          )}
-        </View>
+                      <Muted>
+                        {inv.invited_by_name} invited you ·{" "}
+                        {range ?? "Ongoing"} · {inv.event_count} events ·{" "}
+                        {inv.member_count} people
+                      </Muted>
+                    </View>
+
+                    <View style={{ flexDirection: "row", gap: space.sm }}>
+                      <Pressable
+                        onPress={() => answerCalendar(inv, true)}
+                        style={{
+                          flex: 1,
+                          alignItems: "center",
+                          paddingVertical: space.md,
+                          borderRadius: radius.pill,
+                          backgroundColor: t.color.accentFill,
+                        }}
+                      >
+                        <Text style={{ ...type.label, color: t.color.onAccent }}>
+                          {inv.requires_approval === 1 ? "Ask to join" : "Join"}
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => answerCalendar(inv, false)}
+                        style={{
+                          paddingHorizontal: space.xl,
+                          paddingVertical: space.md,
+                          borderRadius: radius.pill,
+                          borderWidth: 1,
+                          borderColor: t.color.border,
+                        }}
+                      >
+                        <Text style={{ ...type.label, color: t.color.textMuted }}>
+                          Decline
+                        </Text>
+                      </Pressable>
+                    </View>
+                  </Card>
+                );
+              })}
+          </View>
+        ) : null}
+
+        {/* A line between what is waiting for an answer and the part of the
+            screen for finding people: without it the search box read as the
+            foot of the invites above it. The owner asked for it on seeing the
+            two sections. */}
+        <View
+          style={{ height: StyleSheet.hairlineWidth, backgroundColor: t.color.border }}
+        />
 
         <View style={{ gap: space.sm }}>
           <SearchBar

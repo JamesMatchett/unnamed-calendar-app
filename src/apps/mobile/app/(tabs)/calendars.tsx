@@ -6,13 +6,23 @@ import { Pressable, ScrollView, Text, View } from "react-native";
 import { calendarTimeline } from "@calder/core";
 
 import { Cover } from "@/components/Cover";
+import { Searchable } from "@/components/Searchable";
 import { AvatarStack, Card, EmptyState } from "@/components/ui";
 import { listCalendars, listEvents, listMembers } from "@/db/repo";
 import { formatDateRange } from "@/lib/format";
 import { useQuery } from "@/lib/useQuery";
 import { radius, space, type, useTheme } from "@/theme";
 
+/** The tab: the calendars, searchable where they stand (decision 59). */
 export default function CalendarsScreen() {
+  return (
+    <Searchable scope="calendars">
+      <Calendars />
+    </Searchable>
+  );
+}
+
+function Calendars() {
   const t = useTheme();
   const router = useRouter();
   const calendars = useQuery("calendars", () => listCalendars());

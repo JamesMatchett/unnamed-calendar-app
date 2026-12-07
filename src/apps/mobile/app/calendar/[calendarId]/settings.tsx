@@ -16,7 +16,7 @@ import {
   TravelModePicker,
 } from "@/components/TravelMode";
 import { SearchBar } from "@/components/SearchBar";
-import { Field, RowButton, TextField, ToggleRow } from "@/components/form";
+import { Field, RowButton, TextField, ToggleRow, keyboardScroll } from "@/components/form";
 import { Card, EmptyState, Group, Muted } from "@/components/ui";
 import {
   getCalendar,
@@ -119,7 +119,7 @@ export default function CalendarSettingsScreen() {
     <>
       <ScrollView
         contentContainerStyle={{ padding: space.lg, gap: space.xl }}
-        keyboardShouldPersistTaps="handled"
+        {...keyboardScroll}
       >
         {calendar.collect_availability === 1 && !ownPlans ? (
           <YourTrip

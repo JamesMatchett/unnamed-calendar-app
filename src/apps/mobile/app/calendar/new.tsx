@@ -9,6 +9,7 @@ import {
   Segmented,
   TextField,
   ToggleRow,
+  keyboardScroll,
 } from "@/components/form";
 import { Cover, CoverPlaceholder } from "@/components/Cover";
 import { RangeCalendar } from "@/components/TripDatePicker";
@@ -117,7 +118,7 @@ export default function NewCalendarScreen() {
     <>
       <ScrollView
         contentContainerStyle={{ padding: space.lg, gap: space.xl }}
-        keyboardShouldPersistTaps="handled"
+        {...keyboardScroll}
       >
         <Field label="What's it called?">
           <TextField
