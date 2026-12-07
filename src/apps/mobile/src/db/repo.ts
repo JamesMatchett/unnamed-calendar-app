@@ -551,6 +551,8 @@ export interface PendingInviteRow {
   invited_by_name: string;
   invited_at: string;
   state: "pending" | "accepted" | "declined";
+  /** 1 when saying yes leaves a request for an owner to answer. */
+  requires_approval: number;
 }
 
 function notificationsFor(surface: NotificationSurface): NotificationRow[] {
@@ -684,6 +686,8 @@ export interface PersonRow {
    * invited me to, which I am shown once I accept. Null for nobody I know.
    */
   invited_events: number | null;
+  /** The same, for calendars. */
+  invited_calendars: number | null;
 }
 
 /**
@@ -692,15 +696,20 @@ export interface PersonRow {
  * keeps them until the request is accepted (decision 57), and the number is
  * all it sends.
  *
- * Events only. Nobody can be asked to a calendar by name through the server
- * yet (§7.1 B); when they can, calendars are counted here beside them.
+ * Events and calendars, each only when there are some: the owner's wording
+ * was "they have invited you to x events and y calendars".
  */
-export const keptInvitesLine = (count: number | null | undefined): string | null =>
-  count === null || count === undefined || count <= 0
-    ? null
-    : count === 1
-      ? "Invited you to 1 event"
-      : `Invited you to ${count} events`;
+export const keptInvitesLine = (
+  events: number | null | undefined,
+  calendars: number | null | undefined,
+): string | null => {
+  const some = (count: number | null | undefined, one: string): string[] =>
+    count === null || count === undefined || count <= 0
+      ? []
+      : [`${count} ${one}${count === 1 ? "" : "s"}`];
+  const parts = [...some(events, "event"), ...some(calendars, "calendar")];
+  return parts.length === 0 ? null : `Invited you to ${parts.join(" and ")}`;
+};
 
 export interface SuggestionRow extends PersonRow {
   shared_calendars: number;
@@ -711,7 +720,7 @@ export interface SuggestionRow extends PersonRow {
 const UNSENT = "EXISTS (SELECT 1 FROM mutation_queue q WHERE q.mutation_id = 'friend:ask:' || d.handle) AS unsent";
 
 const PERSON_SELECT = `
-  SELECT d.user_id, d.handle, d.display_name, d.email, f.status, f.grants, f.invited_events,
+  SELECT d.user_id, d.handle, d.display_name, d.email, f.status, f.grants, f.invited_events, f.invited_calendars,
          ${UNSENT}
     FROM directory d
     LEFT JOIN friends f ON f.user_id = d.user_id
@@ -754,7 +763,7 @@ export function searchPeople(query: string): PersonRow[] {
 export function listSuggestions(): SuggestionRow[] {
   return getDb().getAllSync<SuggestionRow>(
     `SELECT d.user_id, d.handle, d.display_name, d.email, f.status, f.grants, 0 AS unsent,
-            f.invited_events,
+            f.invited_events, f.invited_calendars,
             COUNT(DISTINCT other.calendar_id) AS shared_calendars,
             (SELECT COUNT(*)
                FROM rsvps mine
@@ -904,7 +913,7 @@ export function acceptFriendRequest(userId: string): void {
     const accepted = db.runSync(
       // The invites they made are no longer kept: the server lists them from
       // the next sync, so the number stops here.
-      "UPDATE friends SET status = 'accepted', since = ?, invited_events = 0 WHERE user_id = ? AND status = 'pending_in'",
+      "UPDATE friends SET status = 'accepted', since = ?, invited_events = 0, invited_calendars = 0 WHERE user_id = ? AND status = 'pending_in'",
       [new Date().toISOString(), userId],
     );
     if (accepted.changes === 0 || isExamplePerson(userId)) return;
@@ -1064,6 +1073,14 @@ export function forgetFriendAsk(handle: string): string | null {
   return person.display_name;
 }
 
+/**
+ * A count of invites kept behind a request, as this phone will hold it. Only
+ * a request to me has any, and only a whole number from the server is
+ * believed.
+ */
+const keptCount = (p: { status: string }, count: number | undefined): number =>
+  p.status === "pending_in" && Number.isInteger(count) && (count ?? 0) > 0 ? (count ?? 0) : 0;
+
 /** Somebody in one of the server's three lists (FriendView in the API). */
 export interface ServerFriend {
   userId: string;
@@ -1073,6 +1090,8 @@ export interface ServerFriend {
   since: string;
   /** On a request waiting for me: how many events they have invited me to. */
   invitedToEvents?: number;
+  /** And how many calendars. */
+  invitedToCalendars?: number;
 }
 
 export interface ServerFriends {
@@ -1155,22 +1174,15 @@ export function replaceFriends(lists: ServerFriends): boolean {
         [p.userId, p.handle, p.displayName.trim() === "" ? `&${p.handle}` : p.displayName.trim()],
       );
       db.runSync(
-        `INSERT INTO friends (user_id, status, grants, since, invited_events) VALUES (?, ?, 'none', ?, ?)
+        `INSERT INTO friends (user_id, status, grants, since, invited_events, invited_calendars)
+         VALUES (?, ?, 'none', ?, ?, ?)
          ON CONFLICT (user_id) DO UPDATE SET
            grants = CASE WHEN friends.status = 'accepted' AND excluded.status = 'accepted'
                          THEN friends.grants ELSE 'none' END,
            status = excluded.status, since = excluded.since,
-           invited_events = excluded.invited_events`,
-        [
-          p.userId,
-          p.status,
-          p.since,
-          // Only a request to me has invites kept behind it, and only a whole
-          // number from the server is believed.
-          p.status === "pending_in" && Number.isInteger(p.invitedToEvents) && (p.invitedToEvents ?? 0) > 0
-            ? (p.invitedToEvents ?? 0)
-            : 0,
-        ],
+           invited_events = excluded.invited_events,
+           invited_calendars = excluded.invited_calendars`,
+        [p.userId, p.status, p.since, keptCount(p, p.invitedToEvents), keptCount(p, p.invitedToCalendars)],
       );
       kept.add(p.userId);
     }
@@ -1697,12 +1709,33 @@ export function listSentInvites(calendarId: string): SentInviteRow[] {
   );
 }
 
+/**
+ * Ask somebody by name to a calendar (decision 58).
+ *
+ * Written down here and queued for the server, which keeps them an invite
+ * and is what says no: to somebody who may not invite to this calendar, and
+ * by the rule about who may be asked at all (decision 57). The queue tells
+ * whoever asked when it does (sync.ts).
+ *
+ * It takes its turn after everything already queued for this calendar. The
+ * screen that makes a calendar asks somebody to it in the same breath, and
+ * an invite that reached the server before the calendar did would be refused
+ * as an invite to nothing.
+ */
 export function inviteUser(calendarId: string, userId: string): void {
-  getDb().runSync(
-    `INSERT INTO sent_invites (calendar_id, user_id, invited_at) VALUES (?,?,?)
-     ON CONFLICT (calendar_id, user_id) DO NOTHING`,
-    [calendarId, userId, new Date().toISOString()],
-  );
+  const db = getDb();
+  db.withTransactionSync(() => {
+    const last = db.getFirstSync<{ at: string | null }>(
+      "SELECT MAX(queued_at) AS at FROM mutation_queue WHERE calendar_id = ?",
+      [calendarId],
+    )?.at;
+    const now = new Date().toISOString();
+    const queuedAt =
+      last !== null && last !== undefined && last >= now
+        ? new Date(new Date(last).getTime() + 1).toISOString()
+        : now;
+    ask(db, calendarId, userId, queuedAt);
+  });
   notifyChanged();
 }
 
@@ -1832,6 +1865,9 @@ export interface InvitablePerson {
  */
 export const isExamplePerson = (userId: string): boolean => userId.startsWith("01JC0USER");
 
+/** The example calendars, the same way. They are on this phone and nowhere else. */
+export const isExampleCalendar = (calendarId: string): boolean => calendarId.startsWith("01JC0CAL");
+
 /**
  * Everybody you have added, whether or not they have answered.
  *
@@ -1952,9 +1988,11 @@ const askedMutationId = (calendarId: string, handle: string): string =>
   `invited:${calendarId}:${handle}`;
 
 /**
- * Write one person down as asked to a one-off event and queue the asking.
- * Inside the caller's transaction. `queuedAt` is when the write takes its
- * turn in the queue (createOneOffEvent says why that matters).
+ * Write one person down as asked, to a one-off event or to a calendar, and
+ * queue the asking. Inside the caller's transaction. `queuedAt` is when the
+ * write takes its turn in the queue (createOneOffEvent says why that
+ * matters). An example person or an example calendar is written down and
+ * not sent: the server has never heard of either.
  */
 function ask(
   db: ReturnType<typeof getDb>,
@@ -1972,7 +2010,7 @@ function ask(
      ON CONFLICT (calendar_id, user_id) DO NOTHING`,
     [calendarId, userId, queuedAt],
   );
-  if (isExamplePerson(userId)) return;
+  if (isExamplePerson(userId) || isExampleCalendar(calendarId)) return;
   db.runSync(
     `INSERT OR REPLACE INTO mutation_queue (mutation_id, calendar_id, method, path, body, queued_at)
      VALUES (?,?, 'PUT', ?, '{}', ?)`,
@@ -2116,6 +2154,62 @@ export interface WaitingInvite {
   locationName?: string;
   invitedByName: string;
   invitedAt: string;
+}
+
+/** An invite to a calendar that is waiting for MY answer, from the server. */
+export interface WaitingCalendarInvite {
+  calendarId: string;
+  name: string;
+  mode: "bounded" | "continuous";
+  startDate?: string;
+  endDate?: string;
+  memberCount: number;
+  eventCount: number;
+  invitedByName: string;
+  invitedAt: string;
+  requiresApproval: boolean;
+}
+
+/**
+ * Keep exactly the calendar invites the server says are waiting (decision
+ * 58), in the table People already draws them from. Replaced whole each
+ * time, like the invites to one-off events and for the same reason. The
+ * example invites are left alone: they were never the server's.
+ */
+export function replaceCalendarInvites(invites: readonly WaitingCalendarInvite[]): void {
+  const db = getDb();
+  const count = (n: unknown): number => (typeof n === "number" && Number.isInteger(n) && n > 0 ? n : 0);
+  db.withTransactionSync(() => {
+    db.runSync("DELETE FROM pending_invites WHERE calendar_id NOT LIKE '01JC0CAL%'");
+    for (const invite of invites) {
+      if (typeof invite.calendarId !== "string" || isExampleCalendar(invite.calendarId)) continue;
+      db.runSync(
+        `INSERT OR REPLACE INTO pending_invites
+           (calendar_id, calendar_name, calendar_mode, start_date, end_date, event_count,
+            member_count, invited_by_name, invited_at, state, requires_approval)
+         VALUES (?,?,?,?,?,?,?,?,?,'pending',?)`,
+        [
+          invite.calendarId,
+          invite.name,
+          invite.mode === "bounded" ? "bounded" : "continuous",
+          invite.startDate ?? null,
+          invite.endDate ?? null,
+          count(invite.eventCount),
+          count(invite.memberCount),
+          invite.invitedByName.trim() === "" ? "Someone" : invite.invitedByName,
+          invite.invitedAt,
+          invite.requiresApproval === true ? 1 : 0,
+        ],
+      );
+    }
+  });
+  notifyChanged();
+}
+
+/** An invite to a calendar that has been answered, or that the server says is gone. */
+export function forgetCalendarInvite(calendarId: string): void {
+  getDb().runSync("DELETE FROM pending_invites WHERE calendar_id = ?", [calendarId]);
+  notifyChanged();
 }
 
 const SERVER_INVITE = "srv:";
@@ -3482,7 +3576,7 @@ export interface FriendProfileRow extends PersonRow {
 export function friendProfile(userId: string): FriendProfileRow | null {
   return getDb().getFirstSync<FriendProfileRow>(
     `SELECT d.user_id, d.handle, d.display_name, d.email,
-            f.status, f.grants, f.shares, f.since, f.invited_events, ${UNSENT}
+            f.status, f.grants, f.shares, f.since, f.invited_events, f.invited_calendars, ${UNSENT}
        FROM directory d
        LEFT JOIN friends f ON f.user_id = d.user_id
       WHERE d.user_id = ?`,

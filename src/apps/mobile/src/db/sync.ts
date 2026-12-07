@@ -9,7 +9,7 @@ import type {
 
 import { Alert } from "react-native";
 
-import { KEPT_INVITES_MAX, isDeviceOnlyCover, looksLikePictureRef } from "@calder/core";
+import { KEPT_INVITES_MAX, isDeviceOnlyCover, isOneOffCalendarId, looksLikePictureRef } from "@calder/core";
 
 import { call, profile, type ApiFailure, type Method } from "@/lib/api";
 import { idToken, uidFromToken } from "@/lib/auth";
@@ -19,6 +19,7 @@ import { applyCalendar, applyChanges, applyItem, applyMembership } from "./apply
 import { getDb, notifyChanged } from "./client";
 import {
   type ServerFriends,
+  type WaitingCalendarInvite,
   type WaitingInvite,
   adoptAsked,
   adoptOpenInvites,
@@ -28,6 +29,7 @@ import {
   knownIdentity,
   queuePhoneOnlyRequests,
   replaceFriends,
+  replaceCalendarInvites,
   replaceWaitingInvites,
   setEventPhotoRef,
   setOpenInvites,
@@ -671,13 +673,19 @@ async function push(
         // each time, or the name just vanishes.
         if (name !== null && error.status === 403) {
           const reason = (error.body as { reason?: unknown } | undefined)?.reason;
+          // And for a calendar (decision 58), not being somebody who may
+          // invite to it at all.
           Alert.alert(
             `${name} wasn't invited`,
             reason === "friends_only"
               ? `&${asked.handle} only takes invites from friends.`
               : reason === "invite_cap"
                 ? `They haven't accepted your friend request yet, and ${KEPT_INVITES_MAX} invites are already waiting for them. You can invite them to more once they accept.`
-                : "They were removed from this event, so only whoever made it can invite them back.",
+                : reason === "owners_only"
+                  ? "Only an owner can invite people to this calendar."
+                  : isOneOffCalendarId(asked.calendarId)
+                    ? "They were removed from this event, so only whoever made it can invite them back."
+                    : "They were removed from this calendar, so only an owner can invite them back.",
           );
         }
       }
@@ -904,12 +912,15 @@ async function pull(
  * covers being offline and a server that does not have the route yet.
  */
 async function pullInvites(token: string): Promise<void> {
-  const waiting = await call<{ invites: WaitingInvite[] }>({
+  const waiting = await call<{ invites: WaitingInvite[]; calendars?: WaitingCalendarInvite[] }>({
     method: "GET",
     path: "/v1/me/invites",
     token,
   });
   if (waiting.ok && Array.isArray(waiting.value.invites)) replaceWaitingInvites(waiting.value.invites);
+  // Calendars are beside them (decision 58). A server from before that sends
+  // none, and what the phone holds is then left as it is.
+  if (waiting.ok && Array.isArray(waiting.value.calendars)) replaceCalendarInvites(waiting.value.calendars);
 }
 
 /**

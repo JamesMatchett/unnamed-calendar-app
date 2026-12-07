@@ -173,7 +173,9 @@ CREATE TABLE IF NOT EXISTS pending_invites (
   invited_at       TEXT NOT NULL,
   -- 'pending' | 'accepted' | 'declined'. Answers are kept rather than deleted so
   -- the optimistic write has somewhere to land before sync exists.
-  state            TEXT NOT NULL DEFAULT 'pending'
+  state            TEXT NOT NULL DEFAULT 'pending',
+  -- 1 when saying yes leaves a request for an owner and does not let me in.
+  requires_approval INTEGER NOT NULL DEFAULT 0
 );
 
 -- A direct invitation to one thing, from one person to another (§8.1).
@@ -234,6 +236,7 @@ CREATE TABLE IF NOT EXISTS friends (
   -- Those invites are kept by the server until I say yes (decision 57), and
   -- this number is all that is said of them before then.
   invited_events INTEGER NOT NULL DEFAULT 0,
+  invited_calendars INTEGER NOT NULL DEFAULT 0,
   FOREIGN KEY (user_id) REFERENCES directory(user_id) ON DELETE CASCADE
 );
 

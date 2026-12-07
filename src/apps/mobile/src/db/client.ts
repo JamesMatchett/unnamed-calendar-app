@@ -77,6 +77,10 @@ function addMissingColumns(database: SQLite.SQLiteDatabase): void {
     ["rsvps", "spare_tickets", "INTEGER NOT NULL DEFAULT 0"],
     // How many events somebody who asked to be friends has invited me to.
     ["friends", "invited_events", "INTEGER NOT NULL DEFAULT 0"],
+    // And to how many calendars (decision 58).
+    ["friends", "invited_calendars", "INTEGER NOT NULL DEFAULT 0"],
+    // Whether saying yes to a calendar invite leaves me waiting for an owner.
+    ["pending_invites", "requires_approval", "INTEGER NOT NULL DEFAULT 0"],
   ];
 
   for (const [table, column, decl] of added) {
