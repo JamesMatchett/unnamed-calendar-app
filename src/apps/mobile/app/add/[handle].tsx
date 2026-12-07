@@ -117,10 +117,14 @@ export default function AddByHandleScreen() {
         {already === "pending_out" ? (
           <Card style={{ gap: space.sm, alignItems: "center" }}>
             <Ionicons name="checkmark-circle" size={26} color={t.color.accent} />
-            <Text style={{ ...type.label, color: t.color.text }}>Request sent</Text>
+            <Text style={{ ...type.label, color: t.color.text }}>
+              {known?.unsent ? "Request ready to send" : "Request sent"}
+            </Text>
             <Muted>
-              They will see it next time they open Cal&der. You will both appear
-              in each other's people list once they say yes.
+              {known?.unsent
+                ? "It goes as soon as this phone can reach Cal&der."
+                : "They will see it next time they open Cal&der."}{" "}
+              You will both appear in each other's people list once they say yes.
             </Muted>
           </Card>
         ) : already === "accepted" ? (

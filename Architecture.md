@@ -1768,10 +1768,28 @@ app was closed before the answer arrived, the list moves them instead.
 *A request taken back before it left is taken off the queue, and nothing is sent.* Not
 a removal as well, which looks harmless and is not: to the server, a removal from
 somebody who holds no side is an answer to the OTHER person's request, and would ignore,
-for good, a request this phone had not yet been shown. One taken back while it was on
-its way has arrived all the same. Its answer comes back to find its row gone, and the
-removal is queued then, when there is an id to remove by and a side of mine for it to
-remove.
+for good, a request this phone had not yet been shown.
+
+*A request that may have arrived stays queued when it is taken back.* The sync counts a
+request as attempted from the moment it starts sending, and uncounts it only when what
+comes back shows the server did not act on it: a refusal, an answer from in front of the
+API, or no connection at all. No answer in time and a 5xx leave it counted. Cancelling a
+counted request removes the row on screen and leaves the request on the queue. Sending
+it again asks nothing new, and its answer names the person, which is what a removal
+needs: the answer finds nobody here wanting it and the removal is queued in the same
+transaction that takes the request off (`withdrawIfTakenBack`). So a request cancelled
+while it was on its way, or after an attempt whose answer was lost, is taken back
+instead of being left standing behind a screen that says it was cancelled.
+
+*A handle that has changed hands.* The phone asks by handle, and the handle it holds for
+somebody it knows by their real id can be an old one that somebody else has since taken
+(§3.2). Then the request goes to a stranger while the button named a friend, and the
+phone cannot know until the answer names a different id. It does not merge the two, which
+is what moving one id onto the other would do to every row about them. It takes the
+request back, drops the row with the stale handle so the same thing cannot happen twice,
+and says so: "&sam is somebody else's handle now, so the request was taken back."
+`adoptInvited` (decision 50) now moves only an id made up on the phone, for the same
+reason.
 
 *The server's list waits for my own writes.* It is not applied while a friend write is
 still queued: the answer was made without that write and would undo what the screen
@@ -1784,9 +1802,16 @@ undo the removal.
 *A 404 is believed only when it is the API's own.* The API's 404 carries `not_found`
 and nothing else. One from in front of the API, or from an API too old to know the
 route, means this build is ahead of the server: the write is kept, the drain carries on
-past it, and the attempt is counted as failed so that the retry is spaced out. Without
-this, a build that reached a phone before its routes reached the server would drop
-every friend request and tell the person that nobody has that handle.
+past it, and the sync is counted as failed so that the retry is spaced out. Every friend
+write still to come in that drain waits too, because routes arrive one at a time during
+a deploy and a removal must not overtake the accept it was queued behind. Without this,
+a build that reached a phone before its routes reached the server would drop every
+friend request and tell the person that nobody has that handle.
+
+*Friend writes wait for the profile write*, wherever in the queue it is. Asking needs a
+handle on the account, and the queued profile write may be the one that claims it. Sent
+first, a request would be refused and dropped, and the one-time send below would lose
+every request it was meant to carry.
 
 *Nobody has that handle.* The row goes and the person is told, in the words used for an
 invite. Any other refusal is dropped without a word and the list puts the screen right.
@@ -1813,7 +1838,9 @@ who a handle belongs to without asking them.
 
 *Left out of this slice, on purpose:*
 
-- **`grants` stays on the phone** and survives a refresh. It governs nothing until §7.4.
+- **`grants` stays on the phone** and survives a refresh while the person stays a
+  friend. It goes back to nothing when they stop being one, so an old choice is not
+  waiting if they come back. It governs nothing until §7.4.
 - **An example person hides a real one with the same handle.** With the examples
   loaded, adding `&luke` finds the example Luke and sends nothing. Once the real one is
   in the server's list, theirs is the row that is kept.
@@ -1821,8 +1848,23 @@ who a handle belongs to without asking them.
 - **The queue does not know whose it is.** A friend write queued under one account and
   sent after another signs in goes out as the second, as every queued write does.
 - **A refusal other than "nobody has that handle" says nothing.** The row leaves at the
-  next refresh. The only ones the server gives are for asking yourself and for having no
-  handle, and the phone lets neither be tried.
+  next refresh. The server gives two: for asking yourself, which the phone does not
+  offer, and for having no handle, which waiting for the profile write avoids unless the
+  account's handle was refused, and then the person has already been told to pick another.
+- **A stale Cancel on a second device can ignore a request it never showed.** One device
+  cancels my request and the other person then asks me; a second device that has not
+  refreshed still shows "Asked", and Cancel there reaches a server where I hold no side.
+  The phone cannot tell, because one `DELETE` means three things. The fix is on the
+  server: the phone saying what it believes it is ending.
+- **A cancel that crosses the other person's own request ends both.** If they asked
+  after my last refresh, my request makes us friends, and taking mine back removes
+  theirs with it. They can ask again.
+- **An invite to a one-off event can still go to whoever holds a stale handle.** The
+  phone no longer merges the two people when the answer names somebody else, but the
+  invite has gone and one person's invite cannot be withdrawn. The rule to come, friends
+  only, narrows this to a friend whose handle changed since the last refresh.
+- **"Request ready to send" is all a waiting request says.** Nothing tells a person who
+  is signed out that it will not go until they sign in.
 - **Who may be asked to a one-off event is unchanged.** The sheet still offers people
   whose answer to a friend request is awaited, as well as friends.
 
@@ -2297,7 +2339,7 @@ assumption, and an amendment from a mistake.
 | 52 | A one-off event is DRAWN in each guest's own plans and still KEPT in its own hidden calendar (decision 50). An invite not yet answered is drawn there as well, and answering it Going or Maybe is what accepts it. The owner asked for it to "live in each person's 'my own plans' calendar"; a copy per person would have to be kept in step, and sharing an own-plans calendar would let guests read each other's diaries (decision 48), so each phone lists the one shared event among its owner's plans and nothing is copied. An invited person is in only once they answer. Later slices, agreed in outline and not built: any guest may invite, and the event may be moved to a shared calendar, where guests who are not members keep it in their own plans. | §7.1 |
 | 53 | Anybody in a one-off event may ask others to it, not only whoever made it, and a guest may leave. The owner asked for it: "anyone can invite any user to that event". The person asked still says yes themself and comes in as a member through `admit`. An invite counts only while its asker is still in the event, so a guest's invites go when they leave or are removed. Asking back somebody who was removed stays with the maker, because accepting skips approval and a guest could otherwise undo a removal. An invite that no longer counts is replaced by a new asking | §7.1 |
 | 54 | Friendship is kept on the server, one `FRIEND#` item per side in each person's own partition, written only by that person, and two people are friends only while each holds one naming the other. There is no status for the other person to turn over, because that needed two writes with no transaction between them. A request is asked by `&handle` and accepted by user id; asking somebody who has already asked you accepts. An ignored request is never shown as refused and cannot be asked again, and only a friend's profile is read: anybody else is shown as the handle and name they had when the side was written. The owner chose (6 December 2026) that friends may invite each other to a one-off event and anybody else only if the person asked has switched on "Let anyone invite me"; that rule and the setting are separate changes, and until they land decision 50's "anybody with a handle" still holds. | §7.3, §4.2, §4.4 |
-| 55 | The phone's friends are a copy of the server's answer, replaced whole at each sync, and adding, accepting, ignoring and removing are queued writes. Somebody added is asked by handle and held under a made-up id until the server names them. A request taken back before it left is taken off the queue and no removal is sent, because the server reads a removal from somebody who holds no side as ignoring the other person's request. The list is not applied while a friend write is queued, a 404 that is not the API's own keeps the write, and the requests that lived on one phone are sent once (the owner's choice, 6 December 2026). The example people are never sent | §7.3 |
+| 55 | The phone's friends are a copy of the server's answer, replaced whole at each sync, and adding, accepting, ignoring and removing are queued writes. Somebody added is asked by handle and held under a made-up id until the server names them. A request taken back before it left is taken off the queue and no removal is sent, because the server reads a removal from somebody who holds no side as ignoring the other person's request; one that may have arrived stays queued and is taken back by id when its answer comes. An answer naming a different person from the one the phone meant (a handle that changed hands) is taken back and never merges the two. The list is not applied while a friend write is queued, a 404 that is not the API's own keeps the write, friend writes wait for the profile write, and the requests that lived on one phone are sent once (the owner's choice, 6 December 2026). The example people are never sent | §7.3 |
 
 ---
 

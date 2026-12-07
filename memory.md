@@ -271,7 +271,10 @@ This is the one large piece of code between here and a useful test.
           are sent once, as you chose, and example people never are. **Not seen on a
           device**: the simulator was in use by other sessions, so the screens are
           typechecked and the data half was run off the phone, against the real API
-          code, in a throwaway harness. **Needs change 1 on dev first.** A build made
+          code, in a throwaway harness. An independent review found two real faults
+          (a handle that had changed hands merged two people; a cancel after a
+          timed-out attempt left the request standing), both fixed. **Needs change 1
+          on dev first.** A build made
           before it is keeps friend requests queued and says so with the sync banner.
     - [ ] 3. The setting: `openInvites` on the profile through `putProfile`, and a
           toggle in the phone's settings.

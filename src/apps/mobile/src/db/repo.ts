@@ -677,6 +677,8 @@ export interface PersonRow {
   email: string | null;
   status: FriendStatus | null;
   grants: "none" | "busy" | "full" | null;
+  /** 1 while a friend request to them is still waiting to leave this phone. */
+  unsent: number;
 }
 
 export interface SuggestionRow extends PersonRow {
@@ -684,8 +686,11 @@ export interface SuggestionRow extends PersonRow {
   mutual_events: number;
 }
 
+/** Whether a friend request to `d` is still on the queue (queueFriendWrite). */
+const UNSENT = "EXISTS (SELECT 1 FROM mutation_queue q WHERE q.mutation_id = 'friend:ask:' || d.handle) AS unsent";
+
 const PERSON_SELECT = `
-  SELECT d.user_id, d.handle, d.display_name, d.email, f.status, f.grants
+  SELECT d.user_id, d.handle, d.display_name, d.email, f.status, f.grants, ${UNSENT}
     FROM directory d
     LEFT JOIN friends f ON f.user_id = d.user_id
 `;
@@ -726,7 +731,7 @@ export function searchPeople(query: string): PersonRow[] {
  */
 export function listSuggestions(): SuggestionRow[] {
   return getDb().getAllSync<SuggestionRow>(
-    `SELECT d.user_id, d.handle, d.display_name, d.email, f.status, f.grants,
+    `SELECT d.user_id, d.handle, d.display_name, d.email, f.status, f.grants, 0 AS unsent,
             COUNT(DISTINCT other.calendar_id) AS shared_calendars,
             (SELECT COUNT(*)
                FROM rsvps mine
@@ -893,8 +898,14 @@ export function acceptFriendRequest(userId: string): void {
  * removal from somebody who holds nothing is an answer to the OTHER person's
  * request, and would ignore one this phone has not been shown yet.
  *
- * One that is on its way at this moment is caught when its answer comes back
- * and finds its row gone (adoptAsked).
+ * A request that may have arrived is another matter, and the queue says
+ * which: the sync counts an attempt from the moment it starts sending, and
+ * uncounts it only when the answer shows the server never acted on it. Such a
+ * request stays queued. Sending it again asks nothing new, and its answer
+ * names the person, which is what a removal needs; the answer finds nobody
+ * here wanting it and takes it back (withdrawIfTakenBack). Taking it off the
+ * queue would leave a request standing that this phone had been told was
+ * cancelled.
  */
 export function removeFriend(userId: string): void {
   const db = getDb();
@@ -905,13 +916,49 @@ export function removeFriend(userId: string): void {
     );
     db.runSync("DELETE FROM friends WHERE user_id = ?", [userId]);
     if (!person || isExamplePerson(userId)) return;
-    const unsent = db.runSync("DELETE FROM mutation_queue WHERE mutation_id = ?", [
-      friendWriteId("ask", person.handle),
-    ]);
-    if (unsent.changes > 0 || userId.startsWith(LOCAL_PERSON)) return;
+    const asking = db.getFirstSync<{ attempts: number }>(
+      "SELECT attempts FROM mutation_queue WHERE mutation_id = ?",
+      [friendWriteId("ask", person.handle)],
+    );
+    if (asking) {
+      if (asking.attempts === 0) {
+        db.runSync("DELETE FROM mutation_queue WHERE mutation_id = ?", [
+          friendWriteId("ask", person.handle),
+        ]);
+      }
+      return;
+    }
+    if (userId.startsWith(LOCAL_PERSON)) return;
     queueFriendWrite(db, "remove", userId, "DELETE", `/v1/me/friends/${userId}`);
   });
   notifyChanged();
+}
+
+/**
+ * A friend request has been answered. If nobody here wants it any more, take
+ * it back.
+ *
+ * "Wants" is a row for whoever this phone knows by that handle. There is none
+ * when the request was cancelled after it had started on its way
+ * (removeFriend). It arrived all the same, so the removal is queued now, when
+ * there is an id to remove by and a side of mine on the server for it to
+ * remove.
+ *
+ * Call inside the transaction that takes the request off the queue, so that
+ * being stopped between the two cannot lose the removal.
+ */
+export function withdrawIfTakenBack(
+  db: ReturnType<typeof getDb>,
+  person: { userId: string; handle: string },
+): void {
+  const wanted = db.getFirstSync<{ n: number }>(
+    `SELECT COUNT(*) AS n FROM friends f
+       JOIN directory d ON d.user_id = f.user_id
+      WHERE d.handle = ?`,
+    [person.handle],
+  );
+  if ((wanted?.n ?? 0) > 0) return;
+  queueFriendWrite(db, "remove", person.userId, "DELETE", `/v1/me/friends/${person.userId}`);
 }
 
 /**
@@ -921,36 +968,54 @@ export function removeFriend(userId: string): void {
  * takes the server's name, as for an invite (adoptInvited). When they had
  * already asked me, the answer says we are friends and the row says so too.
  *
- * `cancelled` is true when the request was taken back while it was on its
- * way. It arrived all the same, so it is withdrawn, now that there is an id
- * to withdraw it by.
+ * One answer is not what was meant. This phone asks by handle, and the handle
+ * it holds for somebody it knows by their real id can be an old one that now
+ * belongs to somebody else (§3.2: a changed handle is released at once). Then
+ * the request went to a stranger while the button named a friend. The two are
+ * not merged: the request is taken back, the row with the stale handle goes
+ * so the same thing cannot happen twice, and the name of whoever was meant is
+ * returned so that whoever asked can be told. Null otherwise.
  *
  * Not inside a transaction: adoptInvited moves rows in its own.
  */
-export function adoptAsked(
-  person: { userId: string; handle: string; displayName: string; state: "requested" | "friends" },
-  cancelled: boolean,
-): void {
-  adoptInvited(person);
+export function adoptAsked(person: {
+  userId: string;
+  handle: string;
+  displayName: string;
+  state: "requested" | "friends";
+}): string | null {
   const db = getDb();
-  db.withTransactionSync(() => {
-    if (cancelled) {
-      const again = db.getFirstSync<{ n: number }>(
-        "SELECT COUNT(*) AS n FROM friends WHERE user_id = ?",
-        [person.userId],
-      );
-      if ((again?.n ?? 0) === 0) {
-        queueFriendWrite(db, "remove", person.userId, "DELETE", `/v1/me/friends/${person.userId}`);
-      }
-      return;
-    }
-    if (person.state !== "friends") return;
+  const known = db.getFirstSync<{ user_id: string; display_name: string }>(
+    "SELECT user_id, display_name FROM directory WHERE handle = ?",
+    [person.handle],
+  );
+  if (
+    known &&
+    known.user_id !== person.userId &&
+    known.user_id !== CURRENT_USER_ID &&
+    !known.user_id.startsWith(LOCAL_PERSON) &&
+    !isExamplePerson(known.user_id)
+  ) {
+    let wanted = false;
+    db.withTransactionSync(() => {
+      wanted = db.runSync("DELETE FROM friends WHERE user_id = ?", [known.user_id]).changes > 0;
+      db.runSync("DELETE FROM directory WHERE user_id = ?", [known.user_id]);
+      queueFriendWrite(db, "remove", person.userId, "DELETE", `/v1/me/friends/${person.userId}`);
+    });
+    notifyChanged();
+    // Nothing to tell somebody who had already cancelled it.
+    return wanted ? known.display_name : null;
+  }
+
+  adoptInvited(person);
+  if (person.state === "friends") {
     db.runSync(
       "UPDATE friends SET status = 'accepted', since = ? WHERE user_id = ? AND status = 'pending_out'",
       [new Date().toISOString(), person.userId],
     );
-  });
+  }
   notifyChanged();
+  return null;
 }
 
 /**
@@ -1000,6 +1065,8 @@ export interface ServerFriends {
  * What stays as it is:
  *   - the example people, whom the server has never heard of;
  *   - what I let each friend see (`grants`), which is not on the server yet.
+ *     Only while they stay a friend: it goes back to nothing when they stop
+ *     being one, so that an old choice is not waiting if they come back.
  *
  * `directory` allows a handle once. The server's answer wins it from anybody
  * but me: the handle in a request I sent is the one they had when I asked
@@ -1062,7 +1129,10 @@ export function replaceFriends(lists: ServerFriends): boolean {
       );
       db.runSync(
         `INSERT INTO friends (user_id, status, grants, since) VALUES (?, ?, 'none', ?)
-         ON CONFLICT (user_id) DO UPDATE SET status = excluded.status, since = excluded.since`,
+         ON CONFLICT (user_id) DO UPDATE SET
+           grants = CASE WHEN friends.status = 'accepted' AND excluded.status = 'accepted'
+                         THEN friends.grants ELSE 'none' END,
+           status = excluded.status, since = excluded.since`,
         [p.userId, p.status, p.since],
       );
       kept.add(p.userId);
@@ -1928,7 +1998,13 @@ export function adoptInvited(invited: { userId: string; handle: string; displayN
     [invited.handle],
   );
   if (!known || isExamplePerson(known.user_id)) return;
-  if (known.user_id !== invited.userId) rekeyUser(db, known.user_id, invited.userId);
+  if (known.user_id !== invited.userId) {
+    // Only an id made up here is moved. A real id that differs is another
+    // person, whose handle this used to be, and moving them would hand
+    // everything this phone holds about one person to the other.
+    if (!known.user_id.startsWith(LOCAL_PERSON)) return;
+    rekeyUser(db, known.user_id, invited.userId);
+  }
   if (invited.displayName.trim() !== "") {
     db.runSync("UPDATE directory SET display_name = ? WHERE user_id = ?", [
       invited.displayName.trim(),
@@ -3341,7 +3417,7 @@ export interface FriendProfileRow extends PersonRow {
 export function friendProfile(userId: string): FriendProfileRow | null {
   return getDb().getFirstSync<FriendProfileRow>(
     `SELECT d.user_id, d.handle, d.display_name, d.email,
-            f.status, f.grants, f.shares, f.since
+            f.status, f.grants, f.shares, f.since, ${UNSENT}
        FROM directory d
        LEFT JOIN friends f ON f.user_id = d.user_id
       WHERE d.user_id = ?`,

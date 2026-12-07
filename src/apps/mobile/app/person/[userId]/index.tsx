@@ -171,7 +171,11 @@ export default function PersonScreen() {
 
         {person.status === "pending_out" ? (
           <Card>
-            <Muted>Request sent. Nothing else happens until they answer.</Muted>
+            <Muted>
+              {person.unsent
+                ? "Request ready to send. It goes as soon as this phone can reach Cal&der."
+                : "Request sent. Nothing else happens until they answer."}
+            </Muted>
           </Card>
         ) : null}
 

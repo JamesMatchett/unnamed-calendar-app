@@ -422,7 +422,9 @@ export default function PeopleScreen() {
                   key={p.user_id}
                   person={p}
                   onPress={() => openPerson(p.user_id)}
-                  context="waiting for them"
+                  // Said apart, because "waiting for them" is untrue of a
+                  // request that has not reached them.
+                  context={p.unsent ? "not sent yet" : "waiting for them"}
                   actions={[
                     { label: "Cancel", onPress: () => removeFriend(p.user_id) },
                   ]}
