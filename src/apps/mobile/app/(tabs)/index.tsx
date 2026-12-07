@@ -19,6 +19,7 @@ import type { PullEdge } from "@calder/core";
 import { AddEventButton } from "@/components/AddEventButton";
 import { DayTimeline } from "@/components/DayTimeline";
 import { EventRow } from "@/components/EventRow";
+import { Searchable } from "@/components/Searchable";
 import { Segmented } from "@/components/form";
 import { EmptyState, SyncBanner } from "@/components/ui";
 import type { DayRsvpCounts } from "@/db/repo";
@@ -63,6 +64,15 @@ function applyOrientation(view: View3): void {
   ).catch(() => {});
 }
 
+/** The tab: the agenda, searchable where it stands (decision 59). */
+export default function AgendaScreen() {
+  return (
+    <Searchable scope="agenda">
+      <Agenda />
+    </Searchable>
+  );
+}
+
 /**
  * Home. Everything I am doing across every calendar (access pattern 13).
  *
@@ -73,7 +83,7 @@ function applyOrientation(view: View3): void {
  * It falls through to Calendars when empty, because an empty home screen for a
  * new user is how apps die in week one (§3.5).
  */
-export default function AgendaScreen() {
+function Agenda() {
   const router = useRouter();
   const [view, setView] = useState<View3>("list");
   const [anchor, setAnchor] = useState(() => startOfDay(new Date()));

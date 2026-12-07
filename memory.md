@@ -779,6 +779,21 @@ and `terraform.tfvars`, the repository variables and GitHub Environments.
 
 ### Done since
 
+- **Search, in place on both tabs** (7 December, decision 59; Architecture §3.5 "Search").
+  From the owner's notes on build 7, and shaped by the owner while it was being built: a
+  search icon in the bar of each tab, next to Activity, that opens a field on the same
+  screen and never a new page. On Agenda it finds events by name or place. On Calendars it
+  finds calendars by name, then by who is in them, then by date, and lists matching events
+  last under "Events in your calendars". Phone only, over the local copy: no route, no
+  server change. The rules are `search.ts` in `@calder/core`, with tests; the screen half
+  is `Searchable`, which wraps each tab, and `searchOpen.ts`, which is how the icon in the
+  bar tells the tab. Seen on a signed-out iPhone 17 simulator with the example calendars:
+  "market" on Agenda, opening a result and coming back to the results, Cancel and the
+  icon closing it, and on Calendars "priya" (name, then "with Priya", then an event) and
+  "20 dec" (the calendar whose dates hold it). Not seen: a real phone, Android, a past
+  event under "Earlier", or more than fifty results. Noticed while testing and not looked
+  into: on the simulator the first tap on an icon at the right of the bar straight after
+  switching tab was sometimes ignored, the bell included, so it is not from this change.
 - **One-off events are drawn in My own plans** (6 December, decision 52; Architecture §7.1
   "Where it is drawn"). The owner redesigned one-off events on top of decision 50: the
   event shows in each guest's own plans, anybody invited can invite others, and it can be
