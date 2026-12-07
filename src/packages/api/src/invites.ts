@@ -866,9 +866,16 @@ async function spendNonFriendInvite(
  *
  * Asking twice is harmless. The first invite stands with the time it was
  * first made, and somebody already in is reported as in with nothing written.
- * The exception is an invite that has stopped counting because whoever made
- * it has since left or been removed: that one is replaced, or the person
- * could never be asked again while it sat there.
+ *
+ * EACH ASKER'S INVITE IS THEIR OWN. Two people asking one person to the same
+ * event leave two invites, and the person is shown the event once, under
+ * whichever of them reaches (`reachedOf`). It was one invite for each event
+ * at first, and whose it was then decided whether the person saw it: a
+ * guest they had not said yes to could ask first and leave a friend's
+ * asking with nothing to write, and making the friend's replace it only
+ * moved the fault, since the friend could then leave and take it with them.
+ * With one each there is nothing to replace, and an invite that has stopped
+ * counting is in nobody's way.
  *
  * WHO CAN BE ASKED (decision 57). A friend, or somebody who has said that
  * anybody may ask them (decision 56): their invite is shown to them at once.
@@ -893,29 +900,19 @@ async function spendNonFriendInvite(
  * so that somebody who may not ask learns nothing more about the person.
  *
  * TWO LIMITS, both on asking somebody who is not a friend. No more than
- * KEPT_INVITES_MAX may be kept for one person behind one friend request:
- * they are not shown them, so nothing else would stop a request arriving
- * with fifty. And no more than NON_FRIEND_INVITES_PER_HOUR asks in an hour
- * across everybody. The cap is refused for good and the rate for now, so
- * they are told apart by status as well as by reason.
+ * KEPT_INVITES_MAX events and calendars may be asked of one person while a
+ * friend request to them is unanswered: they are not shown those invites, so
+ * nothing else would stop a request arriving with fifty. And no more than
+ * NON_FRIEND_INVITES_PER_HOUR asks in an hour across everybody. The cap is
+ * refused for good and the rate for now, so they are told apart by status as
+ * well as by reason.
  *
- * Both are decided BEFORE the invite already waiting is looked at, and from
- * nothing that depends on it: the cap from the asker's invites to OTHER
- * events (`heldFor`), the hour from every ask, written or not. Were they
- * applied only when an invite would be written, an asker at either limit
- * could ask again and read off whether their invite was still waiting or
- * had been declined, and whether somebody else's was there. So asking again
- * where an invite stands costs one of the hour and is never refused by the
- * cap.
- *
- * The cap is counted from the invites themselves and is not a lock, so asks
- * made at the same moment can each pass it: a soft cap, as the owner asked
- * for, with the hour's limit behind it.
- *
- * AN INVITE THAT HAS NOT REACHED THEM DOES NOT STAND IN A FRIEND'S WAY. One
- * kept for somebody they have not said yes to would otherwise be the invite
- * to this event, a friend asking afterwards would write nothing, and the
- * person would never be shown either. The friend's replaces it.
+ * NEITHER SAYS ANYTHING ABOUT WHAT BECAME OF AN INVITE, because neither is
+ * worked out from invites. The cap is the asker's own tally of what they
+ * have asked this person to (`keepPlace`), which only grows; the hour is
+ * every ask, written or not. Counted from the invites still waiting, as both
+ * first were, an asker at a limit could ask again and read off which of
+ * their invites had been declined.
  */
 export async function inviteByHandle(
   table: string,
@@ -978,12 +975,11 @@ export async function inviteByHandle(
     };
   }
 
-  // The limits on asking somebody who is not a friend, before the invite
-  // already waiting is read, so that neither answer says anything about it.
+  // The limits on asking somebody who is not a friend.
   if (they !== "friends") {
     // Kept behind a friend request, so nothing they can see is growing. Only
     // then: for somebody open to anybody nothing is kept.
-    if (!open && (await heldFor(table, holder.userId, actor, calendarId, db)) >= KEPT_INVITES_MAX) {
+    if (!open && !(await keepPlace(table, actor, holder.userId, calendarId, db))) {
       return {
         ok: false,
         status: 403,
@@ -996,39 +992,14 @@ export async function inviteByHandle(
         ok: false,
         status: 429,
         reason: "invite_rate",
-        detail: "too many people who are not your friends asked in the last hour; try again later",
+        detail: "too many invites to people who are not your friends in the last hour; try again later",
       };
     }
   }
 
-  // An invite already waiting for them stands, unless it is one `standing`
-  // would refuse for who made it: somebody no longer in the event, or a guest
-  // asking back a person who was removed. That one counts for nothing, and
-  // leaving it in the way would mean nobody could ask this person again.
-  const key = { PK: userPk(holder.userId), SK: SK.pendingInviteForUser(calendarId) };
-  const waiting = await read<PendingInviteItem>(table, key.PK, key.SK, db);
-  const by =
-    waiting === undefined
-      ? undefined
-      : await read<MembershipItem>(table, calendarPk(calendarId), SK.member(waiting.invitedBy), db);
-  const lapsed =
-    waiting !== undefined &&
-    (!isActiveMember(by) ||
-      (theirs?.wasRemoved === true && !isOwner(by)) ||
-      (!oneOff && !canInvite(access.calendar, by)));
-  // Nor does one stand that has not reached them, when this one would: a
-  // friend is asking, and what waits was made by somebody they have not said
-  // yes to. Somebody who is not a friend replaces nothing this way.
-  const unseen =
-    waiting !== undefined &&
-    !lapsed &&
-    they === "friends" &&
-    waiting.invitedBy !== actor &&
-    !(await reaching(table, holder.userId, db)(waiting.invitedBy));
-  const replaced = lapsed || unseen;
-
   const invite: PendingInviteItem = {
-    ...key,
+    PK: userPk(holder.userId),
+    SK: SK.pendingInviteForUser(calendarId, actor),
     entityType: "pendingInvite",
     calendarId,
     userId: holder.userId,
@@ -1036,25 +1007,66 @@ export async function inviteByHandle(
     invitedAt: now,
   };
   try {
+    // The asker's own, and only if they have none: the first stands, with
+    // the time it was first made.
     await db.send(
       new PutCommand({
         TableName: table,
         Item: invite,
-        // Replacing is conditional on the invite still being the one that
-        // was read, so two people asking at once cannot overwrite an invite
-        // that stands.
-        ...(replaced
-          ? {
-              ConditionExpression: "attribute_not_exists(SK) OR invitedBy = :was",
-              ExpressionAttributeValues: { ":was": waiting.invitedBy },
-            }
-          : { ConditionExpression: "attribute_not_exists(SK)" }),
+        ConditionExpression: "attribute_not_exists(SK)",
       }),
     );
   } catch (cause) {
     if (!isConditionFailure(cause)) throw cause;
   }
   return { ok: true, invited: { ...invited, state: "invited" } };
+}
+
+/**
+ * Take a place among the few things one person may ask another to while
+ * their friend request is unanswered. False when there is none left.
+ *
+ * One item in the ASKER's partition, holding the calendars asked to, and one
+ * conditional write: there is room, or this calendar already has its place.
+ * So asking again to the same thing is always let through, the count cannot
+ * be passed by asks made at the same moment, and nothing the other person
+ * does moves it: declining an invite, or somebody else's invite arriving,
+ * leaves it as it was. Nor does calling an event off, or leaving it, make
+ * room. It is a count of asking, and it starts again when the two become
+ * friends (`clearRequests` in friends.ts), which is when it stops being
+ * asked for.
+ */
+async function keepPlace(
+  table: string,
+  asker: UserId,
+  invitee: UserId,
+  calendarId: CalendarId,
+  db: DynamoDBDocumentClient,
+): Promise<boolean> {
+  try {
+    await db.send(
+      new UpdateCommand({
+        TableName: table,
+        Key: { PK: userPk(asker), SK: SK.inviteTally(invitee) },
+        UpdateExpression: "ADD #asked :this SET entityType = :type, userId = :me, otherId = :them",
+        ConditionExpression:
+          "attribute_not_exists(#asked) OR contains(#asked, :id) OR size(#asked) < :max",
+        ExpressionAttributeNames: { "#asked": "calendars" },
+        ExpressionAttributeValues: {
+          ":this": new Set([calendarId]),
+          ":id": calendarId,
+          ":type": "inviteTally",
+          ":me": asker,
+          ":them": invitee,
+          ":max": KEPT_INVITES_MAX,
+        },
+      }),
+    );
+    return true;
+  } catch (cause) {
+    if (!isConditionFailure(cause)) throw cause;
+    return false;
+  }
 }
 
 /**
@@ -1159,11 +1171,16 @@ const reaching = (
   };
 };
 
-/** Every invite by name in somebody's own partition, whatever it is worth. */
+/**
+ * Every invite by name in somebody's own partition, whatever it is worth, or
+ * only those to one calendar. Both keys an invite has had are found: the one
+ * for each asker, and the older one for each calendar.
+ */
 async function invitesFor(
   table: string,
   invitee: UserId,
   db: DynamoDBDocumentClient,
+  only?: CalendarId,
 ): Promise<PendingInviteItem[]> {
   const mine: PendingInviteItem[] = [];
   let cursor: Record<string, unknown> | undefined;
@@ -1174,10 +1191,9 @@ async function invitesFor(
         KeyConditionExpression: "PK = :pk AND begins_with(SK, :prefix)",
         ExpressionAttributeValues: {
           ":pk": userPk(invitee),
-          ":prefix": SK_PREFIX.pendingInviteForUser,
+          ":prefix": only === undefined ? SK_PREFIX.pendingInviteForUser : SK.pendingInviteForUser(only),
         },
-        // The cap is counted from this, and an invite made a moment ago has
-        // to be in it.
+        // An invite made a moment ago has to be in it.
         ConsistentRead: true,
         ...(cursor === undefined ? {} : { ExclusiveStartKey: cursor }),
       }),
@@ -1185,47 +1201,52 @@ async function invitesFor(
     mine.push(...((page.Items ?? []) as PendingInviteItem[]));
     cursor = page.LastEvaluatedKey;
   } while (cursor !== undefined);
-  return mine;
+  // The prefix is the calendar's id, which is of one length for its kind,
+  // so this drops nothing. It is here so that being wrong about that could
+  // not hand somebody an invite to another calendar.
+  return only === undefined ? mine : mine.filter((invite) => invite.calendarId === only);
 }
 
-/**
- * How many invites one asker has waiting for somebody who has not said yes
- * to their friend request, other than to one event: what the cap is counted
- * from (inviteByHandle).
- *
- * Not the number the person is shown (`keptInvites`), in two ways, and both
- * are so that the cap cannot be got round or read from:
- *
- * An event that has been called off, or not made yet, still counts while its
- * calendar is there and the asker is in it. Counted by `standing`, an asker
- * could ask to any number of events that did not stand yet, each counting
- * for nothing, and then make them stand. Deleting the event, which deletes
- * its calendar, or leaving it, is what makes room.
- *
- * And the event being asked to is left out, so the answer is the same
- * whether or not an invite to it is already waiting.
- *
- * Nobody calls this for somebody whose invites reach the person, so whether
- * each has reached them is not asked again.
- */
-async function heldFor(
+/** Take away every invite somebody has to one calendar, whoever made each. */
+export async function forgetInvites(
   table: string,
   invitee: UserId,
-  asker: UserId,
-  except: CalendarId,
+  calendarId: CalendarId,
   db: DynamoDBDocumentClient,
-): Promise<number> {
-  let held = 0;
-  for (const invite of await invitesFor(table, invitee, db)) {
-    if (invite.invitedBy !== asker || invite.calendarId === except) continue;
-    const pk = calendarPk(invite.calendarId);
-    const [calendar, theirs] = await Promise.all([
-      read<CalendarItem>(table, pk, SK.meta(), db),
-      read<MembershipItem>(table, pk, SK.member(asker), db),
-    ]);
-    if (calendar?.status === "active" && isActiveMember(theirs)) held += 1;
+): Promise<void> {
+  const theirs = await invitesFor(table, invitee, db, calendarId);
+  await Promise.all(
+    theirs.map((invite) =>
+      db.send(new DeleteCommand({ TableName: table, Key: { PK: invite.PK, SK: invite.SK } })),
+    ),
+  );
+}
+
+type Standing = NonNullable<Awaited<ReturnType<typeof standing>>>;
+
+/**
+ * Of these invites, the ones that have reached the person and can be used:
+ * one for each calendar, the earliest that counts. Several people may have
+ * asked somebody to the same thing, and they are shown it once.
+ */
+async function reachedOf(
+  table: string,
+  invitee: UserId,
+  invites: readonly PendingInviteItem[],
+  db: DynamoDBDocumentClient,
+): Promise<Array<{ readonly invite: PendingInviteItem; readonly found: Standing }>> {
+  const reaches = reaching(table, invitee, db);
+  const seen = new Set<CalendarId>();
+  const out: Array<{ readonly invite: PendingInviteItem; readonly found: Standing }> = [];
+  for (const invite of [...invites].sort((a, b) => (a.invitedAt < b.invitedAt ? -1 : 1))) {
+    if (seen.has(invite.calendarId)) continue;
+    if (!(await reaches(invite.invitedBy))) continue;
+    const found = await standing(table, invite, invitee, db);
+    if (found === null) continue;
+    seen.add(invite.calendarId);
+    out.push({ invite, found });
   }
-  return held;
+  return out;
 }
 
 /**
@@ -1240,7 +1261,9 @@ async function heldFor(
  * `standing` that decides what is listed, so the number is how many will
  * appear. One that has reached me already is listed on its own and is not
  * counted here, which makes every count nought for somebody who takes
- * invites from anybody.
+ * invites from anybody. Nor is one to something I am shown already because
+ * somebody else's invite to it has reached me: accepting the request would
+ * bring nothing new.
  */
 export async function keptInvites(
   table: string,
@@ -1251,12 +1274,19 @@ export async function keptInvites(
   const counts = new Map<UserId, KeptCount>();
   if (from.length === 0) return counts;
   const asked = new Set(from);
+  const mine = await invitesFor(table, me, db);
+  const shown = new Set((await reachedOf(table, me, mine, db)).map(({ invite }) => invite.calendarId));
   const reaches = reaching(table, me, db);
-  for (const invite of await invitesFor(table, me, db)) {
-    if (!asked.has(invite.invitedBy)) continue;
+  const counted = new Set<string>();
+  for (const invite of mine) {
+    if (!asked.has(invite.invitedBy) || shown.has(invite.calendarId)) continue;
     if (await reaches(invite.invitedBy)) continue;
+    // Once for each asker and calendar, whichever key the invite has.
+    const once = `${invite.invitedBy} ${invite.calendarId}`;
+    if (counted.has(once)) continue;
     const found = await standing(table, invite, me, db);
     if (found === null) continue;
+    counted.add(once);
     const so = counts.get(invite.invitedBy) ?? { events: 0, calendars: 0 };
     counts.set(
       invite.invitedBy,
@@ -1302,14 +1332,11 @@ export async function waitingInvites(
   actor: UserId,
   db: DynamoDBDocumentClient = client(),
 ): Promise<WaitingInvite[]> {
-  const reaches = reaching(table, actor, db);
   const out: WaitingInvite[] = [];
-  for (const invite of await invitesFor(table, actor, db)) {
-    // An ordinary calendar's are listed on their own (waitingCalendarInvites).
-    if (!isOneOffCalendarId(invite.calendarId)) continue;
-    if (!(await reaches(invite.invitedBy))) continue;
-    const found = await standing(table, invite, actor, db);
-    if (found === null || found.event === null) continue;
+  // An ordinary calendar's are listed on their own (waitingCalendarInvites).
+  const mine = (await invitesFor(table, actor, db)).filter((i) => isOneOffCalendarId(i.calendarId));
+  for (const { invite, found } of await reachedOf(table, actor, mine, db)) {
+    if (found.event === null) continue;
     const { asker, event } = found;
     out.push({
       calendarId: invite.calendarId,
@@ -1358,13 +1385,10 @@ export async function waitingCalendarInvites(
   actor: UserId,
   db: DynamoDBDocumentClient = client(),
 ): Promise<WaitingCalendarInvite[]> {
-  const reaches = reaching(table, actor, db);
   const out: WaitingCalendarInvite[] = [];
-  for (const invite of await invitesFor(table, actor, db)) {
-    if (isOneOffCalendarId(invite.calendarId)) continue;
-    if (!(await reaches(invite.invitedBy))) continue;
-    const found = await standing(table, invite, actor, db);
-    if (found === null || found.event !== null) continue;
+  const mine = (await invitesFor(table, actor, db)).filter((i) => !isOneOffCalendarId(i.calendarId));
+  for (const { invite, found } of await reachedOf(table, actor, mine, db)) {
+    if (found.event !== null) continue;
     const { calendar, asker, prior } = found;
     const [memberCount, eventCount] = await Promise.all([
       countActive(table, invite.calendarId, SK_PREFIX.member, db),
@@ -1435,34 +1459,38 @@ export async function acceptInvite(
 ): Promise<AcceptResult> {
   if (isOwnPlansCalendarId(calendarId)) return GONE;
   const pk = calendarPk(calendarId);
-  const key = { PK: userPk(actor), SK: SK.pendingInviteForUser(calendarId) };
 
-  const [invite, prior, profile] = await Promise.all([
-    read<PendingInviteItem>(table, key.PK, key.SK, db),
+  const [mine, prior, profile] = await Promise.all([
+    invitesFor(table, actor, db, calendarId),
     read<MembershipItem>(table, pk, SK.member(actor), db),
     read<UserProfileItem>(table, userPk(actor), SK.profile(), db),
   ]);
-  const tidy = (): Promise<unknown> => db.send(new DeleteCommand({ TableName: table, Key: key }));
+  // Every invite they have to it goes once one is used, whoever made each.
+  const tidy = (): Promise<unknown> =>
+    Promise.all(
+      mine.map((i) => db.send(new DeleteCommand({ TableName: table, Key: { PK: i.PK, SK: i.SK } }))),
+    );
 
   if (prior !== undefined && isActiveMember(prior)) {
     const calendar = await read<CalendarItem>(table, pk, SK.meta(), db);
     if (calendar === undefined || calendar.status !== "active") return GONE;
-    if (invite !== undefined) await tidy();
+    await tidy();
     return { ok: true, outcome: "already", calendar, membership: prior };
   }
-  if (invite === undefined) {
+  if (mine.length === 0) {
     // Their own request, left by an earlier yes. Nothing about anybody else.
     const waiting = isOneOffCalendarId(calendarId)
       ? undefined
       : await read<JoinRequestItem>(table, pk, SK.joinRequest(actor), db);
     return waiting === undefined ? GONE : { ok: true, outcome: "requested" };
   }
-  // One being kept until they answer a friend request cannot be used either.
-  // They are not shown it, so a yes to it could only come from a calendar id
+  // One being kept until they answer a friend request cannot be used. They
+  // are not shown it, so a yes to it could only come from a calendar id
   // learned some other way, and the answer is the one for no invite at all.
-  if (!(await reaching(table, actor, db)(invite.invitedBy))) return GONE;
-  const found = await standing(table, invite, actor, db);
-  if (found === null) return GONE;
+  // So it is the earliest of theirs that has reached them and still counts.
+  const [usable] = await reachedOf(table, actor, mine, db);
+  if (usable === undefined) return GONE;
+  const { invite, found } = usable;
 
   const chosen = typeof profile?.displayName === "string" ? profile.displayName.trim() : "";
   const displayName = chosen === "" ? claimedName : chosen;
@@ -1494,9 +1522,12 @@ export async function acceptInvite(
 }
 
 /**
- * Say no. The invite goes and nothing else changes; nothing to decline is
- * success. It touches the caller's own partition and no other, so there is
- * nothing here for anybody to probe.
+ * Say no. Every invite they have to it goes, whoever made each, and nothing
+ * else changes; nothing to decline is success. It is a no to the event, so
+ * one being kept for a request they have not answered goes too, or saying
+ * yes to that request would put the same event in front of them again. It
+ * touches the caller's own partition and no other, so there is nothing here
+ * for anybody to probe.
  */
 export async function declineInvite(
   table: string,
@@ -1504,12 +1535,7 @@ export async function declineInvite(
   actor: UserId,
   db: DynamoDBDocumentClient = client(),
 ): Promise<{ readonly ok: true }> {
-  await db.send(
-    new DeleteCommand({
-      TableName: table,
-      Key: { PK: userPk(actor), SK: SK.pendingInviteForUser(calendarId) },
-    }),
-  );
+  await forgetInvites(table, actor, calendarId, db);
   return { ok: true };
 }
 

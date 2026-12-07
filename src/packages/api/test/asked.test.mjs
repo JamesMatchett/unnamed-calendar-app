@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
 
-import { GetCommand, PutCommand } from "@aws-sdk/lib-dynamodb";
+import { GetCommand, PutCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
 
 import { SK, calendarPk, ownPlansCalendarId, userPk } from "@calder/core";
 import { TABLE, freshTable } from "./table.mjs";
@@ -103,7 +103,21 @@ const get = async (pk, sk) =>
     .Item;
 const member = (calendarId, userId) => get(calendarPk(calendarId), SK.member(userId));
 const request = (calendarId, userId) => get(calendarPk(calendarId), SK.joinRequest(userId));
-const invite = (calendarId, userId) => get(userPk(userId), SK.pendingInviteForUser(calendarId));
+/** Every invite somebody has to a calendar, earliest first. */
+const invites = async (calendarId, userId) =>
+  (
+    await db.send(
+      new QueryCommand({
+        TableName: TABLE,
+        KeyConditionExpression: "PK = :pk AND begins_with(SK, :sk)",
+        ExpressionAttributeValues: { ":pk": userPk(userId), ":sk": SK.pendingInviteForUser(calendarId) },
+        ConsistentRead: true,
+      }),
+    )
+  ).Items.sort((a, b) => (a.invitedAt < b.invitedAt ? -1 : 1));
+/** The first of them, or the one a given person made. */
+const invite = async (calendarId, userId, by) =>
+  (await invites(calendarId, userId)).find((i) => by === undefined || i.invitedBy === by);
 const meta = (calendarId) => get(calendarPk(calendarId), SK.meta());
 
 /** James's calendar. Approval on and only owners inviting, unless changed. */
@@ -263,7 +277,7 @@ test("only whoever may hand out the link may ask, and an invite lasts only while
   assert.equal(await request(TRIP, SARAH), undefined);
   // And it does not stand in the owner's way.
   assert.equal((await inviteByHandle(TABLE, TRIP, JAMES, "sarah", LATER, db)).ok, true);
-  assert.equal((await invite(TRIP, SARAH)).invitedBy, JAMES);
+  assert.deepEqual((await waitingCalendarInvites(TABLE, SARAH, db)).map((i) => i.invitedByName), ["James"]);
 });
 
 test("an invite goes with whoever made it", async () => {

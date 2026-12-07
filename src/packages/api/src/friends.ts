@@ -229,7 +229,14 @@ const withdrawRequest = (
     ),
   );
 
-/** The two are friends, so any request between them is moot, ignored or not. */
+/**
+ * The two are friends, so any request between them is moot, ignored or not.
+ *
+ * So is what either asked the other to while they were not (decision 57):
+ * that tally caps the invites kept behind an unanswered request, and there
+ * is no longer one. Left behind, it would be counted against a new request
+ * if the friendship ever ended.
+ */
 const clearRequests = (
   table: string,
   a: UserId,
@@ -239,6 +246,8 @@ const clearRequests = (
   Promise.all([
     db.send(new DeleteCommand({ TableName: table, Key: requestKey(a, b) })),
     db.send(new DeleteCommand({ TableName: table, Key: requestKey(b, a) })),
+    db.send(new DeleteCommand({ TableName: table, Key: { PK: userPk(a), SK: SK.inviteTally(b) } })),
+    db.send(new DeleteCommand({ TableName: table, Key: { PK: userPk(b), SK: SK.inviteTally(a) } })),
   ]);
 
 /**

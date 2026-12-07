@@ -14,6 +14,7 @@ import { DeleteCommand, GetCommand, QueryCommand, UpdateCommand } from "@aws-sdk
 
 import { accessTo } from "./access.js";
 import { client } from "./db.js";
+import { forgetInvites } from "./invites.js";
 
 type FailStatus = 400 | 403 | 404 | 409;
 
@@ -95,12 +96,7 @@ export async function removeMember(
   );
   // And an invite by name that is still waiting for them (decision 50), for
   // the same reason: it would be their own one tap from coming back.
-  await db.send(
-    new DeleteCommand({
-      TableName: table,
-      Key: { PK: userPk(userId), SK: SK.pendingInviteForUser(calendarId) },
-    }),
-  );
+  await forgetInvites(table, userId, calendarId, db);
 
   let done;
   try {

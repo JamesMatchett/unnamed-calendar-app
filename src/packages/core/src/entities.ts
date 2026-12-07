@@ -52,6 +52,7 @@ export type EntityType =
   | "friend"
   | "friendRequest"
   | "inviteLimit"
+  | "inviteTally"
   | "notification"
   | "festival"
   | "festivalSession"
@@ -461,6 +462,24 @@ export interface InviteLimitItem extends BaseItem {
   /** The hour being counted, UTC, as the first 13 characters of an instant. */
   readonly hour: string;
   readonly asked: number;
+}
+
+/**
+ * What one person has asked another to while not their friend.
+ * `PK = USER#{userId}, SK = ASKED#{otherId}` (decision 57).
+ *
+ * The cap on invites kept behind a friend request is counted from this and
+ * from nothing else. It is the asker's own record of their own asking, and
+ * it only grows: an invite the other person declines, or that somebody else
+ * withdraws, leaves it as it was, so a refusal at the cap says nothing about
+ * what became of any invite. It goes when the two become friends.
+ */
+export interface InviteTallyItem extends BaseItem {
+  readonly entityType: "inviteTally";
+  readonly userId: UserId;
+  readonly otherId: UserId;
+  /** Calendar ids: one-off events' and ordinary calendars' alike. */
+  readonly calendars: Set<string>;
 }
 
 /**
