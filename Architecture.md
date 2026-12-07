@@ -1527,11 +1527,10 @@ first version on my advice, not yet confirmed by the owner.
 
 *Left out of this slice, on purpose:*
 
-- **Anybody with a handle can be asked, by anybody in the event.** What a stranger gains
-  is an invite in somebody's People list carrying a title, a time, a place and the
-  asker's name: no membership, nothing read. Friendship reached the server with decision
-  54 (§7.3), so this can now be narrowed, and the rule the owner chose is written there.
-  It is not yet applied.
+- **Anybody with a handle could be asked, by anybody in the event.** What a stranger
+  gained was an invite in somebody's People list carrying a title, a time, a place and
+  the asker's name: no membership, nothing read. Narrowed in December 2026 to a friend,
+  or somebody who lets anyone invite them (decision 57, §7.3).
 - **The asker never hears a no.** Declining deletes the invite and writes nothing the
   asker's phone is sent. They see "Not answered yet" until the event passes.
 - **One person's invite cannot be withdrawn** on its own. Removing the event withdraws
@@ -1615,8 +1614,8 @@ wasted.
 
 **As built on the server, December 2026 (decision 54).** `src/packages/api/src/friends.ts`.
 Asking, answering and removing are on the server. Search, suggestions and the `grants`
-attribute are not. The phone uses these routes since decision 55, below. Nothing on the
-server reads a friendship yet.
+attribute are not. The phone uses these routes since decision 55, below. One rule reads
+a friendship: who may be asked to a one-off event (decision 57, below).
 
 *Why now.* A one-off event lets anybody with a handle be asked by anybody (decision 50),
 because the server could not tell a friend from a stranger. The owner was asked on
@@ -1722,8 +1721,8 @@ Three things follow from those orders and are meant:
 
 *Left out of this slice, on purpose:*
 
-- **Nothing limits who may be asked to a one-off event yet.** `inviteByHandle` is
-  unchanged.
+- **Nothing limited who may be asked to a one-off event** in this change. Decision 57,
+  below, does.
 - **No blocking.** Ignoring stops one account asking twice. It does not stop a second
   account, and a person removed may ask again (once, if ignored).
 - **No limit on how many requests one account may have waiting**, beyond the API's
@@ -1869,24 +1868,25 @@ them, and saying outright that somebody has no account would be a guess.
   theirs with it. They can ask again.
 - **An invite to a one-off event can still go to whoever holds a stale handle.** The
   phone no longer merges the two people when the answer names somebody else, but the
-  invite has gone and one person's invite cannot be withdrawn. The rule to come, friends
-  only, narrows this to a friend whose handle changed since the last refresh.
+  invite has gone and one person's invite cannot be withdrawn. Since decision 57 it
+  reaches that person only if they are a friend of whoever asked, or let anyone invite
+  them.
 - **"Request ready to send" is all a waiting request says.** Nothing tells a person who
   is signed out that it will not go until they sign in.
-- **Who may be asked to a one-off event is unchanged.** The sheet still offers people
-  whose answer to a friend request is awaited, as well as friends.
+- **Who may be asked to a one-off event was unchanged** by this. Decision 57, below,
+  is the rule, and says why the sheet still offers people whose answer to a friend
+  request is awaited.
 
 **The setting, December 2026 (decision 56).** `openInvites` on the `PROFILE` item,
 through `PUT /v1/me/profile`, and a switch in the phone's Settings called "Let anyone
 invite me".
 
 This is the second half of the rule the owner chose (decision 54): friends can invite
-each other, and anybody else only if the person asked has turned this on. **Nothing
-reads it yet.** `inviteByHandle` is unchanged, so until the rule lands anybody can still
-invite anybody, whatever the switch says. The switch's wording is written to be true on
-both sides of that: "Soon only your friends will be able to invite you to an event. Turn
-this on to keep taking invites from anybody who knows your handle." It should lose its
-"soon" in the change that applies the rule.
+each other, and anybody else only if the person asked has turned this on. Nothing read
+it when it was made. `inviteByHandle` reads it since decision 57, below, and the switch,
+which said "Soon only your friends will be able to invite you" until then, now reads:
+"Only your friends can invite you to an event. Turn this on to take invites from anybody
+who knows your handle."
 
 *Off unless turned on.* Absent is off, and only exactly `true` reads as on, on the
 server and on the phone. The server takes it only as `true` or `false`: anything else
@@ -1898,8 +1898,8 @@ it.
 
 *It is the person's own and nobody else's to read.* It is on `ProfileView`, which only
 `GET` and `PUT /v1/me/profile` answer with, and those are always the caller's own. It is
-not on `Person`, which is everything a handle gives away. The rule to come will give it
-away in one place, on purpose: a refused invite says "&sam only takes invites from
+not on `Person`, which is everything a handle gives away. The rule (decision 57) gives
+it away in one place, on purpose: a refused invite says "&sam only takes invites from
 friends", which the owner chose.
 
 *On the phone it is a copy.* The switch is drawn from `meta`, and a change is queued in
@@ -1921,6 +1921,80 @@ account answers.
 *Left out:* nothing about the setting is in a feed or pushed. A phone that has Settings
 closed learns of a change made elsewhere at its next sign-in or its next visit to
 Settings, which is enough for a switch that is only drawn there.
+
+**Who may be asked, December 2026 (decision 57).** `inviteByHandle` in
+`src/packages/api/src/invites.ts`.
+
+Somebody is asked to a one-off event by a friend, or by anybody if they have switched on
+"Let anyone invite me". This is the rule the owner chose on 6 December 2026, and the
+last of the four changes it took (decisions 54 to 56 are the other three). Before it,
+one account could put an event's name and its own in front of any other, as often as it
+liked.
+
+```text
+on(PUT /v1/calendars/{calendarId}/invited/{handle})
+  I am not in the event                           404
+  it is not a one-off event                       409
+  nobody holds the handle                         404
+  the handle is my own                            409
+  they are in the event already                   200 "member", nothing written
+  we are not friends, and they do not take
+    invites from anybody                          403, reason "friends_only"
+  I am a guest and its maker removed them         403 (decision 53)
+  otherwise                                       200 "invited"
+```
+
+*Friends means each said yes.* It is the question `areFriends` answers, and a request
+nobody answered, or one that was ignored, counts for nothing in either direction. The
+setting is read only when the two are not friends, on a consistent read of its own, and
+only exactly `true` is a yes. It is the invited person's setting: having it on oneself
+says nothing about whom one may ask.
+
+*The refusal says why, and names nobody.* The owner chose this over a silent no, because
+a name that vanished from "Invited" with no reason would be read as a fault. The answer
+is `{ "error": "forbidden", "reason": "friends_only", "detail": ... }`, with no id and no
+name. The reason word is there because this route already had a 403 that means something
+else, and the phone must tell whoever asked which it was. What the refusal gives away is
+that the handle is somebody's, which asking them to be friends already tells anyone, and
+that they have not switched the setting on.
+
+*Where it sits.* After "they are already in", which is about the event and is something
+anybody in it is shown. Before the rule about somebody the maker removed, so that a
+person who may not ask is told that and nothing else.
+
+*It is a rule about asking, checked when somebody asks.* An invite made while two people
+were friends stands if they stop being friends: it is the invited person's by then, to
+take or to leave. The same goes for every invite that was waiting when this was deployed.
+Nothing here lets anybody into anything: it only refuses, and saying yes to an invite is
+the same `admit` it was.
+
+*On the phone.* A refused invite comes off "Invited" and whoever asked is told, in the
+owner's words and with the handle they typed: "&sam only takes invites from friends."
+The other 403 keeps its own words.
+
+Who is offered when guests are picked is the same as before: friends, and people whose
+answer to a friend request is awaited. The second lot stay because the setting exists
+for exactly them. A phone is not told who has it on, and they are the only people who
+are not yet friends whose handle a phone knows. Under each of their names it says "Not a
+friend yet, so they may not get the invite", so that a refusal is not a surprise.
+
+*Left, on purpose:*
+
+- **An older build gives the wrong reason.** A build from before this reads every 403
+  on this route as "They were removed from this event". And a build from before decision
+  55 cannot make a friend on the server at all, so every invite it sends is refused
+  unless the person asked has the setting on. This must not be deployed before a build
+  with decision 55 is on the phones and friendships have been made again.
+- **A refused invite is not sent again** when the two later become friends. The person
+  asks again.
+- **No blocking, and no limit beyond the API's throttle.** A friend can ask to event
+  after event, and somebody with the setting on can be asked by anybody. Each invite
+  has to be declined, or the friendship ended, or the setting switched off.
+- **Ending a friendship does not withdraw invites already made**, as above.
+- **Anybody can learn that a handle's holder has the setting off**, by making a one-off
+  event and asking them. That is the cost of saying why.
+- **Asking a named person to an ordinary calendar** is still on the phone only (§7.1 B)
+  and this rule does not reach it.
 
 ### 7.4 Personal availability and visibility (v2)
 
@@ -2394,7 +2468,8 @@ assumption, and an amendment from a mistake.
 | 53 | Anybody in a one-off event may ask others to it, not only whoever made it, and a guest may leave. The owner asked for it: "anyone can invite any user to that event". The person asked still says yes themself and comes in as a member through `admit`. An invite counts only while its asker is still in the event, so a guest's invites go when they leave or are removed. Asking back somebody who was removed stays with the maker, because accepting skips approval and a guest could otherwise undo a removal. An invite that no longer counts is replaced by a new asking | §7.1 |
 | 54 | Friendship is kept on the server, one `FRIEND#` item per side in each person's own partition, written only by that person, and two people are friends only while each holds one naming the other. There is no status for the other person to turn over, because that needed two writes with no transaction between them. A request is asked by `&handle` and accepted by user id; asking somebody who has already asked you accepts. An ignored request is never shown as refused and cannot be asked again, and only a friend's profile is read: anybody else is shown as the handle and name they had when the side was written. The owner chose (6 December 2026) that friends may invite each other to a one-off event and anybody else only if the person asked has switched on "Let anyone invite me"; that rule and the setting are separate changes, and until they land decision 50's "anybody with a handle" still holds. | §7.3, §4.2, §4.4 |
 | 55 | The phone's friends are a copy of the server's answer, replaced whole at each sync, and adding, accepting, ignoring and removing are queued writes. Somebody added is asked by handle and held under a made-up id until the server names them. A request taken back before it left is taken off the queue and no removal is sent, because the server reads a removal from somebody who holds no side as ignoring the other person's request; one that may have arrived stays queued and is taken back by id when its answer comes. An answer naming a different person from the one the phone meant (a handle that changed hands) is taken back and never merges the two. The list is not applied while a friend write is queued, a 404 that is not the API's own keeps the write, friend writes wait for the profile write, and the requests that lived on one phone are sent once (the owner's choice, 6 December 2026). The example people are never sent | §7.3 |
-| 56 | "Let anyone invite me" is `openInvites` on the profile, off unless turned on, set through `PUT /v1/me/profile` and taken only as `true` or `false`. It is the person's own to read: it is on the view of one's own profile and on nothing shown to anybody else. The phone keeps a copy to draw its switch from and takes the account's answer at sign-in, when Settings opens and after each profile write. Nothing reads it yet: the rule that does (friends, or this on) is its own change, and until then the switch's wording says "soon" | §7.3, §4.3 |
+| 56 | "Let anyone invite me" is `openInvites` on the profile, off unless turned on, set through `PUT /v1/me/profile` and taken only as `true` or `false`. It is the person's own to read: it is on the view of one's own profile and on nothing shown to anybody else. The phone keeps a copy to draw its switch from and takes the account's answer at sign-in, when Settings opens and after each profile write. Nothing read it when it was made; the rule that does is decision 57 | §7.3, §4.3 |
+| 57 | Somebody is asked to a one-off event only by a friend (`areFriends`: each has said yes to the other), or by anybody if they have switched on "Let anyone invite me". Anybody else is refused with a 403 that says why, as the owner chose on 6 December 2026, carrying a reason word and no id or name. It is checked when somebody asks, after "they are already in" and before the rule about somebody the maker removed, and an invite already made stands if the friendship ends. The phone tells whoever asked, in the owner's words, and still offers people whose answer to a friend request is awaited, marked as people the invite may not reach, because the setting exists for them and the phone is not told who has it on | §7.3, §7.1 |
 
 ---
 
