@@ -28,6 +28,7 @@ import {
   KEY_PREFIX,
   RETENTION_DAYS,
   SK,
+  SK_PREFIX,
   calendarPk,
   daysFromNow,
   isBackwards,
@@ -169,6 +170,38 @@ export async function createCalendar(
     ...(cover === undefined ? {} : { coverImageUrl: cover }),
     ...(input.isPrivate === true ? { isPrivate: true } : {}),
   } as CalendarItem;
+
+  // An id that has been a calendar before is not made into one again. A
+  // deleted calendar's META goes after thirty days and the rest of what was
+  // under the id stays (§8.5), so whoever made the id a calendar again would
+  // be owner of what is left, and its old members would be members of
+  // theirs. Anybody ever asked to it by name knows the id. A calendar that
+  // is new has nobody in it yet: its maker's membership is written below.
+  // One that has, with no META, is one that was deleted. A person's own
+  // plans is left out: its id is theirs alone, and they are who was in it.
+  if (!ownPlans) {
+    const [anybody, there] = await Promise.all([
+      db.send(
+        new QueryCommand({
+          TableName: table,
+          KeyConditionExpression: "PK = :pk AND begins_with(SK, :prefix)",
+          ExpressionAttributeValues: { ":pk": calendarPk(calendarId), ":prefix": SK_PREFIX.member },
+          ConsistentRead: true,
+          Limit: 1,
+        }),
+      ),
+      db.send(
+        new GetCommand({
+          TableName: table,
+          Key: { PK: calendarPk(calendarId), SK: SK.meta() },
+          ConsistentRead: true,
+        }),
+      ),
+    ]);
+    if ((anybody.Items ?? []).length > 0 && there.Item === undefined) {
+      return { ok: false, status: 409, detail: "that calendar id is already in use" };
+    }
+  }
 
   let created = true;
   try {

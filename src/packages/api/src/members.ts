@@ -74,9 +74,19 @@ export async function removeMember(
       return { ok: false, status: 403, detail: "only an owner may remove somebody" };
     }
     if (target === undefined || target.status !== "active") {
-      // Nothing to remove. Success, because the queue retries until it is.
-      if (target !== undefined) return { ok: true, membership: target };
-      return { ok: false, status: 404, detail: "not a member" };
+      if (target === undefined) return { ok: false, status: 404, detail: "not a member" };
+      // Nobody to remove. Success, because the queue retries until it is.
+      // But what would bring them back still goes: a removal that stopped
+      // before its last step is finished by its repeat, and an owner who
+      // asked somebody back and thinks better of it has a way to say so.
+      await db.send(
+        new DeleteCommand({
+          TableName: table,
+          Key: { PK: calendarPk(calendarId), SK: SK.joinRequest(userId) },
+        }),
+      );
+      await forgetInvites(table, userId, calendarId, db);
+      return { ok: true, membership: target };
     }
     if (isOwner(target)) {
       return { ok: false, status: 403, detail: "an owner cannot be removed; demote them first" };
@@ -137,6 +147,11 @@ export async function removeMember(
     // of theirs on its way could have written a request between the first
     // taking away and the mark, from a record that showed nobody removed. One
     // written after this is marked by its own writer (askAtTheDoor).
+    //
+    // Their invites again too, for the same reason: an ask on its way could
+    // have written one in that gap, from a record that showed nobody
+    // removed. One written after this is taken back by its own writer
+    // (inviteByHandle).
     if (status === "removed") {
       await db.send(
         new DeleteCommand({
@@ -144,6 +159,7 @@ export async function removeMember(
           Key: { PK: calendarPk(calendarId), SK: SK.joinRequest(userId) },
         }),
       );
+      await forgetInvites(table, userId, calendarId, db);
     }
   } catch (cause) {
     if ((cause as { name?: string }).name !== "ConditionalCheckFailedException") throw cause;

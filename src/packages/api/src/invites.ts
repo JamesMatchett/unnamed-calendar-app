@@ -101,6 +101,7 @@ interface Fail<S extends number> {
     | "invite_cap"
     | "invite_rate"
     | "owners_only"
+    | "removed_since"
     | "removed"
     | "handle_moved";
 }
@@ -465,8 +466,9 @@ export async function previewInvite(
   const pk = calendarPk(invite.calendarId);
 
   const [members, events, mine, request, maker] = await Promise.all([
-    countActive(table, invite.calendarId, SK_PREFIX.member, db),
-    countActive(table, invite.calendarId, SK_PREFIX.event, db),
+    // To a limit, as for an invite by name: whoever is reading is not in it.
+    countActive(table, invite.calendarId, SK_PREFIX.member, db, 3),
+    countActive(table, invite.calendarId, SK_PREFIX.event, db, 3),
     read<MembershipItem>(table, pk, SK.member(actor), db),
     read<JoinRequestItem>(table, pk, SK.joinRequest(actor), db),
     read<MembershipItem>(table, pk, SK.member(invite.createdBy), db),
@@ -1007,6 +1009,13 @@ export async function inviteByHandle(
    * and an invite cannot be taken back.
    */
   meant?: unknown,
+  /**
+   * Whether the asker's phone knew the person as removed when it asked.
+   * False is "not as far as I knew", and an owner's ask that says so is not
+   * what brings back somebody removed since. A build from before this says
+   * nothing, and is taken at its word as it always was.
+   */
+  knewRemoved?: unknown,
 ): Promise<InviteByNameResult> {
   // Before anything is read or counted (isAskableCalendarId says why).
   if (!isAskableCalendarId(calendarId)) {
@@ -1036,10 +1045,9 @@ export async function inviteByHandle(
   if (holder.userId === actor) {
     return { ok: false, status: 409, detail: "that handle is your own" };
   }
-  // The handle is somebody else's now, and nobody is asked. It is said only
-  // where an ask of the right person would have been let through, and it is
-  // counted like one, so it cannot be used to try ids against a handle for
-  // nothing: a stranger is told what a stranger is always told.
+  // The handle is somebody else's now, and nobody is asked. Who is told so,
+  // and what it costs them, is decided below, so that it cannot be used to
+  // try ids against a handle for nothing.
   const moved = typeof meant === "string" && meant !== "" && meant !== holder.userId;
   const MOVED = {
     ok: false,
@@ -1060,6 +1068,14 @@ export async function inviteByHandle(
   if (isActiveMember(theirs)) {
     return moved ? MOVED : { ok: true, invited: { ...invited, state: "member" } };
   }
+  // Nor does it tell anybody anything about their own friend: a friend's
+  // handle is shown in the list of friends. This is the usual case, a friend
+  // who has changed their handle, and whoever holds the old one now may be a
+  // stranger to the asker, who would otherwise be told "they only take
+  // invites from friends" about somebody who is one.
+  if (moved && isMintedId(meant) && (await between(table, actor, meant as UserId, db)) === "friends") {
+    return MOVED;
+  }
   // A friend is the usual case, and the setting is then never read. Somebody
   // who has asked ME and had no answer is not somebody I have asked.
   const they = await between(table, actor, holder.userId, db);
@@ -1078,6 +1094,8 @@ export async function inviteByHandle(
     reason: "invite_rate",
     detail: "too many invites to people who are not your friends in the last hour; try again later",
   } as const;
+  // Anybody else who is not a stranger to the holder is told, and for one
+  // who is not the holder's friend it is one of the hour's asks.
   if (moved) {
     if (they !== "friends" && !(await spendNonFriendInvite(table, actor, now, db))) return TOO_MANY;
     return MOVED;
@@ -1090,6 +1108,18 @@ export async function inviteByHandle(
       detail: "only an owner may ask back somebody who was removed",
     };
   }
+  // An owner's ask is how somebody removed comes back, so it has to be an
+  // ask made knowing of the removal. One that was made before it, and waited
+  // on a phone or on the way here while the person was let in by somebody
+  // else and removed, says it did not know, and is refused. Before the
+  // limits: nothing is asked, so nothing is counted.
+  const REMOVED_SINCE = {
+    ok: false,
+    status: 409,
+    reason: "removed_since",
+    detail: "they were removed after this was asked; ask again",
+  } as const;
+  if (knewRemoved === false && theirs?.status === "removed") return REMOVED_SINCE;
 
   // The limits on asking somebody who is not a friend.
   if (they !== "friends") {
@@ -1127,6 +1157,22 @@ export async function inviteByHandle(
     );
   } catch (cause) {
     if (!isConditionFailure(cause)) throw cause;
+  }
+  // The same, for an ask that was already here when the removal happened:
+  // the record was read above, and the person may have been removed between
+  // that reading and the writing. So it is read again now the invite is
+  // written. Written first and read second because a removal marks the
+  // person and THEN takes away their invites a second time (removeMember):
+  // an invite that was not taken away was written after the mark, and this
+  // reading comes after the writing. Told from a removal already known by
+  // the count of times let in, which only another admission moves.
+  const since = await read<MembershipItem>(table, calendarPk(calendarId), SK.member(holder.userId), db);
+  if (
+    since?.status === "removed" &&
+    (theirs?.status !== "removed" || theirs.admissions !== since.admissions)
+  ) {
+    await db.send(new DeleteCommand({ TableName: table, Key: { PK: invite.PK, SK: invite.SK } }));
+    return REMOVED_SINCE;
   }
   return { ok: true, invited: { ...invited, state: "invited" } };
 }
@@ -1614,10 +1660,12 @@ export async function waitingCalendarInvites(
       countActive(table, invite.calendarId, SK_PREFIX.event, db, 3),
       read<JoinRequestItem>(table, calendarPk(invite.calendarId), SK.joinRequest(actor), db),
     ]);
-    // They have said yes to this calendar already and an owner has not
-    // answered. Another person's invite to it, reaching them since, is not a
-    // second thing to answer. If the owner says no it is shown again.
-    if (atTheDoor !== undefined) return null;
+    // They have asked to join this calendar already and an owner has not
+    // answered. Another invite to it is not a second thing to answer while
+    // saying yes would only bring them to the same door. If the owner says
+    // no it is shown again. And it is shown where yes would let them
+    // straight in: approval switched off since they asked.
+    if (atTheDoor !== undefined && joinNeedsApproval(calendar, prior)) return null;
     return {
       calendarId: invite.calendarId,
       name: calendar.name,
@@ -1804,6 +1852,15 @@ export async function approveJoin(
   userId: UserId,
   now: Instant,
   db: DynamoDBDocumentClient = client(),
+  /**
+   * Which request the owner is answering: the time it was made, as their
+   * phone was shown it. An approval names a person, and the person may have
+   * been let in, removed, and have asked again since the owner tapped. The
+   * request waiting now is then a different one, made by somebody the owner
+   * has since removed, and the approval is not an answer to it. A build from
+   * before this says nothing and answers whatever request is there.
+   */
+  answering?: unknown,
 ): Promise<AdmitResult> {
   const access = await accessTo(table, calendarId, actor, db);
   if (!access.ok) return { ok: false, status: 404, detail: access.detail };
@@ -1825,6 +1882,10 @@ export async function approveJoin(
   }
   if (request === undefined) {
     return { ok: false, status: 404, detail: "nobody with that id has asked to join" };
+  }
+  if (typeof answering === "string" && answering !== "" && answering !== request.requestedAt) {
+    // The answer for no request, because the one that was answered has gone.
+    return { ok: false, status: 404, detail: "that request has gone; another has been made since" };
   }
 
   const membership = await admit(

@@ -594,6 +594,7 @@ export async function route(
         iso,
         undefined,
         said.ok ? said.value["userId"] : undefined,
+        said.ok ? said.value["removed"] : undefined,
       );
       if (result.ok) return json(200, { invited: result.invited });
       // The reason goes too: a 403 here is "they only take invites from
@@ -713,12 +714,17 @@ export async function route(
       if (calendarId === undefined || calendarId === "" || userId === undefined || userId === "") {
         return refused(400, "the path needs a calendar id and a user id");
       }
+      // Optional, from a phone that says which request it is answering. A
+      // body that is not one is no body: builds from before this send "{}".
+      const said = parseBody(event.body);
       const result = await approveJoin(
         env("CALDER_TABLE"),
         calendarId as CalendarId,
         who.userId,
         userId as UserId,
         iso,
+        undefined,
+        said.ok ? said.value["requestedAt"] : undefined,
       );
       if (result.ok) return json(200, { membership: result.membership });
       return refused(result.status, result.detail);

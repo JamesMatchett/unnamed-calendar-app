@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
 
-import { GetCommand, PutCommand, QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { DeleteCommand, GetCommand, PutCommand, QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 
 import { SK, calendarPk, ownPlansCalendarId, userPk } from "@calder/core";
 import { TABLE, freshTable } from "./table.mjs";
@@ -27,6 +27,7 @@ const {
   createEvent,
   declineInvite,
   declineJoin,
+  deleteCalendar,
   editCalendar,
   inviteByHandle,
   inviteLink,
@@ -616,7 +617,10 @@ test("an invite to an id that is not an id is not listed among the calendars", a
 
 // --- what a fifth review found --------------------------------------------------
 
-/** Luke is made an owner beside James, by hand: the role has its own route. */
+/**
+ * Luke is made an owner beside James, by hand. No route changes a role yet,
+ * so two owners stand here for what one owner's two phones can do as well.
+ */
 async function lukeOwnsToo() {
   await lukeIsIn();
   await db.send(
@@ -791,4 +795,134 @@ test("a link to a calendar whose id is not an id lets nobody in", async () => {
   const good = await inviteLink(TABLE, TRIP, JAMES, NOW, db);
   assert.equal((await joinByInvite(TABLE, good.link.token, SARAH, "Sarah", NOW, db)).outcome, "joined");
   assert.equal((await member(TRIP, SARAH)).admissions, 1);
+});
+
+// --- what a sixth review found --------------------------------------------------
+
+/** Sarah has asked to join the trip, and the request is waiting. */
+async function sarahAsks(now = NOW) {
+  const link = await inviteLink(TABLE, TRIP, JAMES, NOW, db);
+  assert.equal((await joinByInvite(TABLE, link.link.token, SARAH, "Sarah", now, db)).outcome, "requested");
+  return (await request(TRIP, SARAH)).requestedAt;
+}
+
+test("an approval that arrives late does not answer a request made since by somebody removed", async () => {
+  await trip();
+  // James approves on a phone that is offline: it has been shown this request.
+  const first = await sarahAsks(NOW);
+  // On another he lets her in and then removes her, and she asks again.
+  assert.equal((await approveJoin(TABLE, TRIP, JAMES, SARAH, NOW, db, first)).ok, true);
+  assert.equal((await removeMember(TABLE, TRIP, JAMES, SARAH, "removed", NOW, db)).ok, true);
+  const second = await sarahAsks(LATER);
+  assert.notEqual(second, first);
+  assert.equal((await request(TRIP, SARAH)).previouslyRemoved, true);
+
+  // The first phone's approval arrives. It is not an answer to this request.
+  const late = await approveJoin(TABLE, TRIP, JAMES, SARAH, LATER, db, first);
+  assert.deepEqual([late.ok, late.status], [false, 404]);
+  assert.equal((await member(TRIP, SARAH)).status, "removed");
+  assert.equal((await request(TRIP, SARAH)).requestedAt, second);
+
+  // The route takes it from the body, and an approval of the request that
+  // is there, marked as it is, lets her in.
+  process.env.CALDER_TABLE = TABLE;
+  useClient(db);
+  try {
+    const approve = async (body) => {
+      const result = await route(
+        {
+          version: "2.0",
+          routeKey: "PUT /v1/calendars/{calendarId}/members/{userId}",
+          pathParameters: { calendarId: TRIP, userId: SARAH },
+          ...(body === undefined ? {} : { body }),
+          requestContext: as(JAMES),
+        },
+        Date.parse(LATER),
+      );
+      return { status: result.statusCode, body: JSON.parse(result.body) };
+    };
+    assert.deepEqual(await approve(JSON.stringify({ requestedAt: first })), { status: 404, body: { error: "not_found" } });
+    assert.equal((await member(TRIP, SARAH)).status, "removed");
+    assert.equal((await approve(JSON.stringify({ requestedAt: second }))).body.membership.status, "active");
+    // Said again, as the queue does: she is in, and it is success.
+    assert.equal((await approve(JSON.stringify({ requestedAt: second }))).status, 200);
+    assert.equal((await approve(JSON.stringify({ requestedAt: first }))).status, 200);
+  } finally {
+    delete process.env.CALDER_TABLE;
+  }
+});
+
+test("an approval held while she is let in, removed and asks again does not let her in", async () => {
+  await trip();
+  const first = await sarahAsks(NOW);
+  const slow = heldAt(readsMember(SARAH));
+  const held = approveJoin(TABLE, TRIP, JAMES, SARAH, NOW, slow.client, first);
+  await slow.there;
+  assert.equal((await approveJoin(TABLE, TRIP, JAMES, SARAH, NOW, db, first)).ok, true);
+  assert.equal((await removeMember(TABLE, TRIP, JAMES, SARAH, "removed", NOW, db)).ok, true);
+  await sarahAsks(LATER);
+  slow.release();
+  const late = await held;
+  assert.deepEqual([late.ok, late.status], [false, 404]);
+  assert.equal((await member(TRIP, SARAH)).status, "removed");
+});
+
+test("an approval that does not say which request it answers is taken at its word, as a build from before sends it", async () => {
+  await trip();
+  await sarahAsks(NOW);
+  for (const said of [undefined, "", 7, null]) {
+    assert.equal((await approveJoin(TABLE, TRIP, JAMES, SARAH, NOW, db, said)).ok, true);
+  }
+  assert.equal((await member(TRIP, SARAH)).status, "active");
+});
+
+test("an invite that would let somebody straight in is listed though an old request of theirs waits", async () => {
+  await trip();
+  await sarahAsks(NOW);
+  // James never answered. He switches approval off and asks her by name.
+  await set({ requireApproval: false });
+  assert.equal((await inviteByHandle(TABLE, TRIP, JAMES, "sarah", LATER, db)).ok, true);
+  const listed = await waitingCalendarInvites(TABLE, SARAH, db);
+  assert.deepEqual(listed.map((i) => [i.calendarId, i.requiresApproval]), [[TRIP, false]]);
+  assert.equal((await acceptInvite(TABLE, TRIP, SARAH, "Sarah", LATER, db)).outcome, "joined");
+  assert.equal(await request(TRIP, SARAH), undefined);
+});
+
+test("an id that has been a calendar is not made into one again by somebody who was only asked to it", async () => {
+  await trip();
+  assert.equal((await createEvent(TABLE, TRIP, "01EVDINNER000000000000000", JAMES, NEW_EVENT, NOW, db)).ok, true);
+  await lukeIsIn();
+  // Sarah is asked by name, which is how she knows the id. She never answers.
+  assert.equal((await inviteByHandle(TABLE, TRIP, JAMES, "sarah", NOW, db)).ok, true);
+  assert.deepEqual((await waitingCalendarInvites(TABLE, SARAH, db)).map((i) => i.calendarId), [TRIP]);
+
+  // James deletes the trip, and in time its META row goes. The rest stays.
+  assert.equal((await deleteCalendar(TABLE, TRIP, JAMES, NOW, db)).ok, true);
+  await db.send(new DeleteCommand({ TableName: TABLE, Key: { PK: calendarPk(TRIP), SK: SK.meta() } }));
+  assert.equal((await member(TRIP, LUKE)).status, "active");
+
+  const made = await createCalendar(TABLE, TRIP, SARAH, "Sarah", NEW, LATER, db);
+  assert.deepEqual([made.ok, made.status], [false, 409]);
+  assert.equal(await meta(TRIP), undefined);
+  assert.equal(await member(TRIP, SARAH), undefined);
+  // Nor by whoever made it the first time.
+  assert.equal((await createCalendar(TABLE, TRIP, JAMES, "James", NEW, LATER, db)).status, 409);
+});
+
+test("a create that stopped halfway is still finished by its repeat, and a new id is still a new calendar", async () => {
+  const other = "01CALOTHER000000000000000";
+  assert.equal((await createCalendar(TABLE, other, JAMES, "James", NEW, NOW, db)).created, true);
+  // As if the first try had written the calendar and not its maker.
+  await db.send(new DeleteCommand({ TableName: TABLE, Key: { PK: calendarPk(other), SK: SK.member(JAMES) } }));
+  const again = await createCalendar(TABLE, other, JAMES, "James", NEW, LATER, db);
+  assert.deepEqual([again.ok, again.created], [true, false]);
+  assert.equal((await member(other, JAMES)).role, "owner");
+  // And once more, with everything there.
+  assert.deepEqual((await createCalendar(TABLE, other, JAMES, "James", NEW, LATER, db)).created, false);
+
+  // A person's own plans is made again whatever is left under it.
+  const mine = ownPlansCalendarId(JAMES);
+  assert.equal((await createCalendar(TABLE, mine, JAMES, "James", NEW, NOW, db)).created, true);
+  await db.send(new DeleteCommand({ TableName: TABLE, Key: { PK: calendarPk(mine), SK: SK.meta() } }));
+  assert.equal((await createCalendar(TABLE, mine, JAMES, "James", NEW, LATER, db)).created, true);
 });
