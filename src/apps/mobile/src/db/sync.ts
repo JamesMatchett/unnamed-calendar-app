@@ -522,6 +522,9 @@ const saidNotFound = (error: ApiFailure): boolean => {
  *     Asking needs a handle on the account, and that write may be the one
  *     that claims it: sent first, a request would be refused and dropped.
  *
+ * An invite to a one-off event that comes after a friend write held back in
+ * either way is held back with it, because being friends is what lets it in.
+ *
  * A friend request is counted as attempted from the moment it is sent, and
  * uncounted when the answer shows it was not acted on. That count is how a
  * cancel knows whether the request may be out there (removeFriend).
@@ -554,6 +557,13 @@ async function push(
       friendsHeld ||= profileQueued();
       if (friendsHeld) continue;
     }
+    // An invite to a one-off event waits with them. Whether the server takes
+    // it can turn on a friend write ahead of it in the queue: the accept that
+    // makes the two of us friends (decision 57). Held back above, that accept
+    // has not been sent, and the invite sent now would be refused as a
+    // stranger's and dropped, with an alert saying so about somebody this
+    // phone draws as a friend. It goes in the drain that sends the accept.
+    if (friendsHeld && askedPath(row.path) !== null) continue;
     const asking = friendAskPath(row.path) !== null;
 
     let body: unknown;

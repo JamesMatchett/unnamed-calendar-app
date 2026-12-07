@@ -732,10 +732,12 @@ test("the routes ask, list, accept and decline, and say one thing to a stranger"
     assert.equal(read(yes).outcome, "joined");
     assert.equal(read(yes).membership.userId, SARAH);
 
-    await call("PUT /v1/calendars/{calendarId}/invited/{handle}", JAMES, {
+    const second = await call("PUT /v1/calendars/{calendarId}/invited/{handle}", JAMES, {
       calendarId: DINNER_CAL,
       handle: "luke",
     });
+    assert.equal(second.statusCode, 200);
+    assert.equal(read(await call("GET /v1/me/invites", LUKE)).invites.length, 1);
     const no = await call("DELETE /v1/me/invites/{calendarId}", LUKE, { calendarId: DINNER_CAL });
     assert.equal(no.statusCode, 200);
     assert.deepEqual(read(await call("GET /v1/me/invites", LUKE)).invites, []);
@@ -879,6 +881,16 @@ test("somebody who may not ask is told that and nothing else", async () => {
   // and not the second.
   assert.deepEqual(await inviteByHandle(TABLE, DINNER_CAL, SARAH, "luke", LATER, db), FRIENDS_ONLY);
 
+  // Luke letting anybody invite him gets her past the first and no further:
+  // the setting is about who may ask him, and asking back somebody the maker
+  // removed is still the maker's alone.
+  await putProfile(TABLE, LUKE, { openInvites: true }, LATER, db);
+  const open = await inviteByHandle(TABLE, DINNER_CAL, SARAH, "luke", LATER, db);
+  assert.equal(open.ok, false);
+  assert.equal(open.status, 403);
+  assert.equal(open.reason, undefined);
+  assert.equal(await invite(DINNER_CAL, LUKE), undefined);
+
   // A stranger's asking does not disturb an invite that stands, either.
   await maya();
   await putProfile(TABLE, MAYA, { openInvites: true }, NOW, db);
@@ -887,6 +899,25 @@ test("somebody who may not ask is told that and nothing else", async () => {
   assert.deepEqual(await inviteByHandle(TABLE, DINNER_CAL, SARAH, "maya", LATER, db), FRIENDS_ONLY);
   assert.equal((await invite(DINNER_CAL, MAYA)).invitedBy, JAMES);
   assert.equal((await invite(DINNER_CAL, MAYA)).invitedAt, NOW);
+});
+
+test("somebody who may not ask does not replace an invite that has lapsed", async () => {
+  await dinner();
+  await inviteByHandle(TABLE, DINNER_CAL, JAMES, "sarah", NOW, db);
+  await acceptInvite(TABLE, DINNER_CAL, SARAH, "Sarah", NOW, db);
+  assert.equal((await inviteByHandle(TABLE, DINNER_CAL, SARAH, "luke", NOW, db)).ok, true);
+  // Sarah is removed, so the invite she made counts for nothing and anybody
+  // in the event who may ask Luke would replace it.
+  await removeMember(TABLE, DINNER_CAL, JAMES, SARAH, "removed", LATER, db);
+  assert.deepEqual(await waitingInvites(TABLE, LUKE, db), []);
+
+  // James may not: Luke has unfriended him. The lapsed invite is left as it
+  // was, still worth nothing, and not turned into one of James's.
+  await removeFriend(TABLE, LUKE, JAMES, LATER, db);
+  assert.deepEqual(await inviteByHandle(TABLE, DINNER_CAL, JAMES, "luke", LATER, db), FRIENDS_ONLY);
+  assert.equal((await invite(DINNER_CAL, LUKE)).invitedBy, SARAH);
+  assert.deepEqual(await waitingInvites(TABLE, LUKE, db), []);
+  assert.equal((await acceptInvite(TABLE, DINNER_CAL, LUKE, "Luke", LATER, db)).ok, false);
 });
 
 test("the route says which refusal it is, and nothing about the person", async () => {

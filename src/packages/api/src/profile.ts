@@ -386,8 +386,10 @@ export async function whoIs(
  * (decision 56).
  *
  * Read on its own and never carried on a `Person`, so that no answer about
- * somebody can come to include it by accident. The one place it is allowed to
- * show is the refusal of an invite, which the owner chose (decision 57).
+ * somebody can come to include it by accident. It shows in one place, the
+ * answer to asking them to an event: somebody who is not their friend learns
+ * it is off by being refused, and that it is on by not being. The owner chose
+ * a refusal that says why (decision 57), and this is what that costs.
  *
  * A consistent read: somebody who has just switched it off is not asked on
  * the strength of a copy that has not caught up. And exactly `true`, as `view`

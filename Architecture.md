@@ -1956,7 +1956,8 @@ is `{ "error": "forbidden", "reason": "friends_only", "detail": ... }`, with no 
 name. The reason word is there because this route already had a 403 that means something
 else, and the phone must tell whoever asked which it was. What the refusal gives away is
 that the handle is somebody's, which asking them to be friends already tells anyone, and
-that they have not switched the setting on.
+that they have not switched the setting on. It follows that somebody who is not their
+friend and is not refused has learned that it is on.
 
 *Where it sits.* After "they are already in", which is about the event and is something
 anybody in it is shown. Before the rule about somebody the maker removed, so that a
@@ -1971,6 +1972,13 @@ the same `admit` it was.
 *On the phone.* A refused invite comes off "Invited" and whoever asked is told, in the
 owner's words and with the handle they typed: "&sam only takes invites from friends."
 The other 403 keeps its own words.
+
+An invite waits for a friend write that was held back. The accept that makes two people
+friends is a queued write, and the drain holds friend writes back while the profile write
+is queued or a friend route is missing (decision 55). An invite queued after it would
+otherwise be sent first, be refused as a stranger's, and be dropped, about somebody the
+phone already draws as a friend. So an invite that follows a held friend write is held
+too, and goes in the drain that sends the accept.
 
 Who is offered when guests are picked is the same as before: friends, and people whose
 answer to a friend request is awaited. The second lot stay because the setting exists
@@ -1987,6 +1995,14 @@ friend yet, so they may not get the invite", so that a refusal is not a surprise
   with decision 55 is on the phones and friendships have been made again.
 - **A refused invite is not sent again** when the two later become friends. The person
   asks again.
+- **An ask sent twice can be refused the second time while its invite stands.** If the
+  first arrived and its answer was lost, and the friendship ended or the setting went
+  off before the phone sent it again, the phone is told no and stops drawing the person
+  as invited, though they hold an invite they can still accept. Checking for the invite
+  first would tell a stranger whether somebody had declined, so the order stays.
+- **A 403 that is not the API's own** is read by the phone as "They were removed from
+  this event". The phone checks that a refusal is the API's own only for a friend
+  write's 404 (decision 55).
 - **No blocking, and no limit beyond the API's throttle.** A friend can ask to event
   after event, and somebody with the setting on can be asked by anybody. Each invite
   has to be declined, or the friendship ended, or the setting switched off.
