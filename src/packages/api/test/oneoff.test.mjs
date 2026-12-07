@@ -2394,6 +2394,23 @@ test("an owner's invite from before a removal is not an ask back, and asking bac
   assert.equal((await acceptInvite(TABLE, DINNER_CAL, SARAH, "Sarah", LATER, db)).status, 404);
   await stillRemoved();
 
+  // Nor for a record from before admissions were counted: saying nothing is
+  // not the same as saying "none", which is what an ask back of such a
+  // record says.
+  const counted = { PK: calendarPk(DINNER_CAL), SK: SK.member(SARAH) };
+  await db.send(new UpdateCommand({ TableName: TABLE, Key: counted, UpdateExpression: "REMOVE admissions" }));
+  assert.deepEqual(await waitingInvites(TABLE, SARAH, db), []);
+  assert.equal((await acceptInvite(TABLE, DINNER_CAL, SARAH, "Sarah", LATER, db)).status, 404);
+  assert.equal((await member(DINNER_CAL, SARAH)).status, "removed");
+  await db.send(
+    new UpdateCommand({
+      TableName: TABLE,
+      Key: counted,
+      UpdateExpression: "SET admissions = :one",
+      ExpressionAttributeValues: { ":one": 1 },
+    }),
+  );
+
   // James asks her back. His own invite is there already, and is replaced.
   assert.equal((await inviteByHandle(TABLE, DINNER_CAL, JAMES, "sarah", LATER, db)).ok, true);
   assert.deepEqual(
