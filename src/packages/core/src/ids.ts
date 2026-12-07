@@ -168,20 +168,29 @@ export const newOneOffCalendarId = (): CalendarId =>
 export const KEPT_INVITES_MAX = 5;
 
 /**
- * Whether a calendar id is one somebody may be asked to by name.
+ * Whether an id has the shape of one this app mints.
  *
- * The phone makes a calendar's id, so the server is handed whatever a client
- * chooses to send. An invite by name is the one place such an id is shown to
- * somebody OUTSIDE the calendar, whose phone then puts it in the path of its
- * answer. An id holding a slash, dots or a question mark would send that
- * answer somewhere else, and one long enough would not fit in the invite's
- * key. Every id this app has ever minted is capital letters and digits and
- * about this long (a ULID, or one behind a three-letter prefix), so anything
- * else is refused where it is asked, left out where it is read, and never
- * sent by the phone.
+ * The phone makes the ids of calendars and events, so the server is handed
+ * whatever a client chooses to send, and other people's phones are sent
+ * those ids and put them in the paths of their own requests. An id holding a
+ * slash, dots or a question mark would send such a request somewhere else,
+ * and one long enough would not fit in a key built from it. Every id this
+ * app has ever minted is capital letters and digits and about this long (a
+ * ULID, or one behind a three-letter prefix).
+ *
+ * So a calendar or an event is not made with any other (the one exception
+ * is a person's own plans, whose id holds their account's and is sent to
+ * nobody else). And because rows made before that was checked may be there,
+ * it is checked again at each place an id is handed to somebody OUTSIDE the
+ * calendar, who has had no chance to see what they are joining: an invite
+ * by name, the calendar's link, and the event of a one-off.
  */
+export const isMintedId = (id: unknown): id is string =>
+  typeof id === "string" && /^[0-9A-Z]{20,32}$/.test(id);
+
+/** Whether a calendar id is one somebody may be asked to (isMintedId). */
 export const isAskableCalendarId = (calendarId: unknown): calendarId is CalendarId =>
-  typeof calendarId === "string" && /^[0-9A-Z]{20,32}$/.test(calendarId);
+  isMintedId(calendarId);
 
 export const isOneOffCalendarId = (calendarId: string): boolean =>
   calendarId.startsWith(ONE_OFF_PREFIX);

@@ -30,6 +30,7 @@ import {
   SK_PREFIX,
   calendarPk,
   canCreateEvent,
+  isMintedId,
   canEditEventDirectly,
   isDeviceOnlyCover,
   isStorableCover,
@@ -195,6 +196,9 @@ export async function createEvent(
     return { ok: false, status: 403, detail: "members may not add events to this calendar" };
   }
 
+  // The id is the phone's to make, and every other member's phone is sent it
+  // and puts it in paths (isMintedId).
+  if (!isMintedId(eventId)) return { ok: false, status: 400, detail: "that is not an event id" };
   const problem = invalid(input, true);
   if (problem !== null) return { ok: false, status: 400, detail: problem };
 

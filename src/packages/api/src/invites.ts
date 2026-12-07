@@ -63,6 +63,7 @@ import {
   isActiveMember,
   isAskableCalendarId,
   isInviteToken,
+  isMintedId,
   isOneOffCalendarId,
   isOwnPlansCalendarId,
   isOwner,
@@ -381,15 +382,24 @@ async function read<T>(
   return got.Item as T | undefined;
 }
 
-/** How many items under a prefix are active. Members, and events. */
+/**
+ * How many items under a prefix are active. Members, and events.
+ *
+ * `pages` is where the counting stops, for a count shown to somebody who is
+ * not in the calendar: what it holds is its members' to fill, and a megabyte
+ * is read for each page. Past that the number is short, and it is a number
+ * on a card.
+ */
 async function countActive(
   table: string,
   calendarId: CalendarId,
   prefix: string,
   db: DynamoDBDocumentClient,
+  pages = Number.POSITIVE_INFINITY,
 ): Promise<number> {
   let count = 0;
   let cursor: Record<string, unknown> | undefined;
+  let done = 0;
   do {
     const page = await db.send(
       new QueryCommand({
@@ -408,7 +418,8 @@ async function countActive(
     );
     count += page.Count ?? 0;
     cursor = page.LastEvaluatedKey;
-  } while (cursor !== undefined);
+    done += 1;
+  } while (cursor !== undefined && done < pages);
   return count;
 }
 
@@ -498,14 +509,32 @@ export async function previewInvite(
  * Null for a person's own plans, and for somebody removed since the caller
  * looked.
  *
- * That second one is `removedIsFine`. Every caller decides from a record of
- * the person that it read a moment before, and whether they were ever
- * removed is the part of it the decision turns on: a removed person comes
- * back only by an owner's doing. A yes that was slow to arrive, held up
- * while an owner removed the person, would otherwise carry on from what it
- * had read and put them back. So unless the caller has already allowed for a
- * removal (an owner approving, or an owner's own invite), the write is made
- * on condition that there has not been one.
+ * That second one is `seen` and `removedIsFine`. Every caller decides from a
+ * record of the person that it read a moment before (`seen`, undefined when
+ * there was none), and a removed person comes back only by an owner's doing.
+ * A yes or an approval that was slow to arrive, held up while the person was
+ * let in by another one and then removed, would otherwise carry on from what
+ * it had read and put them back. Two conditions on the write stop that.
+ *
+ * The record must be the one the caller read: `admissions` counts the times
+ * the person has been let in, every way in adds one, and the write is made
+ * only if it still holds the number that was seen. Nobody is removed without
+ * having been let in first, so a removal the caller has not seen always
+ * comes with a number it has not seen. This is the one that covers an owner
+ * who HAS allowed for a removal (`removedIsFine`: an owner approving, or an
+ * owner's own invite): the removal allowed for is the one that was read, and
+ * not one made since. A count and not a time, because two things in the same
+ * millisecond are told apart by it.
+ *
+ * And unless `removedIsFine`, there must have been no removal at all, which
+ * is what it was before the count and is kept: it does not depend on the
+ * caller having passed what it read.
+ *
+ * The caller must have read `seen` BEFORE whatever it then found to act on
+ * (the invite, or the request at the door). A removal takes those away
+ * before it marks the person, so a record read first is either from before
+ * the removal, and its number is stale, or from after it, and then there is
+ * nothing left to act on.
  */
 async function admit(
   table: string,
@@ -513,6 +542,7 @@ async function admit(
   userId: UserId,
   displayName: string,
   via: { readonly invitedBy?: UserId | undefined; readonly inviteId?: string | undefined },
+  seen: MembershipItem | undefined,
   removedIsFine: boolean,
   now: Instant,
   db: DynamoDBDocumentClient,
@@ -531,6 +561,7 @@ async function admit(
     status: "active",
     displayName,
     joinedAt: now,
+    admissions: 1,
     wasRemoved: false,
     lastSeenSeq: 0,
     notifyMuted: false,
@@ -564,16 +595,23 @@ async function admit(
     "#joinedAt": "joinedAt",
     "#leftAt": "leftAt",
     "#removedAt": "removedAt",
+    "#admissions": "admissions",
     ...(removedIsFine ? {} : { "#wasRemoved": "wasRemoved" }),
   };
+  // A record from before the count has none, and is seen as having none.
+  const seenAdmissions = seen?.admissions;
   const values: Record<string, unknown> = {
     ":active": "active",
     ":member": "member",
     ":now": now,
+    ":one": 1,
     ":gsi1pk": index.GSI1PK,
     ":gsi1sk": index.GSI1SK,
+    ...(seenAdmissions === undefined ? {} : { ":seen": seenAdmissions }),
     ...(removedIsFine ? {} : { ":removed": true }),
   };
+  const asSeen =
+    seenAdmissions === undefined ? "attribute_not_exists(#admissions)" : "#admissions = :seen";
   // The name they go by now, unless there is none to give, in which case the
   // one the item already holds is better than a blank.
   const optional: [string, string | undefined][] = [
@@ -593,10 +631,10 @@ async function admit(
       new UpdateCommand({
         TableName: table,
         Key: key,
-        UpdateExpression: `SET ${sets.join(", ")} REMOVE #leftAt, #removedAt`,
+        UpdateExpression: `SET ${sets.join(", ")} REMOVE #leftAt, #removedAt ADD #admissions :one`,
         ConditionExpression: removedIsFine
-          ? "#status <> :active"
-          : "#status <> :active AND (attribute_not_exists(#wasRemoved) OR #wasRemoved <> :removed)",
+          ? `#status <> :active AND ${asSeen}`
+          : `#status <> :active AND ${asSeen} AND (attribute_not_exists(#wasRemoved) OR #wasRemoved <> :removed)`,
         ExpressionAttributeNames: names,
         ExpressionAttributeValues: values,
         ReturnValues: "ALL_NEW",
@@ -606,7 +644,8 @@ async function admit(
   } catch (cause) {
     if (!isConditionFailure(cause)) throw cause;
     // Active already: somebody let them in a moment ago. Theirs stands.
-    // Anything else is somebody removed since the caller looked.
+    // Anything else is somebody let in and gone again since the caller
+    // looked, and whichever way they went, this is not what puts them back.
     const held = await read<MembershipItem>(table, key.PK, key.SK, db);
     return held !== undefined && isActiveMember(held) ? held : null;
   }
@@ -629,6 +668,13 @@ async function admit(
  * The first request stands, with the time it was first made, but never
  * without the mark. Whatever left an older request here, an owner must not be
  * shown somebody who was removed as though they were new.
+ *
+ * `prior` is what the caller read before it decided to come here, and the
+ * person may have been removed since. So the record is read again once the
+ * request is written, and the mark is set from that too. Written first and
+ * read second because a removal marks the person and THEN takes away what
+ * they left at the door (removeMember): a request that was not taken away
+ * was written after the mark, and this reading comes after the writing.
  */
 async function askAtTheDoor(
   table: string,
@@ -654,6 +700,7 @@ async function askAtTheDoor(
     invitedBy: via.invitedBy,
     previouslyRemoved: prior?.wasRemoved === true,
   };
+  let made = true;
   try {
     await db.send(
       new PutCommand({
@@ -662,27 +709,29 @@ async function askAtTheDoor(
         ConditionExpression: "attribute_not_exists(SK)",
       }),
     );
-    return true;
   } catch (cause) {
     if (!isConditionFailure(cause)) throw cause;
-    if (request.previouslyRemoved) {
-      await db
-        .send(
-          new UpdateCommand({
-            TableName: table,
-            Key: { PK: pk, SK: SK.joinRequest(actor) },
-            UpdateExpression: "SET #mark = :yes",
-            ConditionExpression: "attribute_exists(SK)",
-            ExpressionAttributeNames: { "#mark": "previouslyRemoved" },
-            ExpressionAttributeValues: { ":yes": true },
-          }),
-        )
-        .catch((again: unknown) => {
-          if (!isConditionFailure(again)) throw again;
-        });
-    }
-    return false;
+    made = false;
   }
+  const since = await read<MembershipItem>(table, pk, SK.member(actor), db);
+  const marked = made && request.previouslyRemoved;
+  if (!marked && (request.previouslyRemoved || since?.wasRemoved === true)) {
+    await db
+      .send(
+        new UpdateCommand({
+          TableName: table,
+          Key: { PK: pk, SK: SK.joinRequest(actor) },
+          UpdateExpression: "SET #mark = :yes",
+          ConditionExpression: "attribute_exists(SK)",
+          ExpressionAttributeNames: { "#mark": "previouslyRemoved" },
+          ExpressionAttributeValues: { ":yes": true },
+        }),
+      )
+      .catch((again: unknown) => {
+        if (!isConditionFailure(again)) throw again;
+      });
+  }
+  return made;
 }
 
 const countUse = (table: string, inviteId: string, db: DynamoDBDocumentClient): Promise<unknown> =>
@@ -731,6 +780,9 @@ export async function joinByInvite(
   if (found === null) return GONE;
   const { inviteId, invite, calendar } = found;
   const calendarId = invite.calendarId;
+  // A link hands the calendar's id to somebody outside it, as an invite by
+  // name does, and their phone puts it in paths (isMintedId says why).
+  if (!isAskableCalendarId(calendarId)) return GONE;
   const pk = calendarPk(calendarId);
 
   const [prior, profile] = await Promise.all([
@@ -758,6 +810,7 @@ export async function joinByInvite(
     actor,
     displayName,
     { invitedBy: invite.createdBy, inviteId },
+    prior,
     // Not somebody removed: they would have been sent to the door above.
     false,
     now,
@@ -983,16 +1036,17 @@ export async function inviteByHandle(
   if (holder.userId === actor) {
     return { ok: false, status: 409, detail: "that handle is your own" };
   }
-  // The handle is somebody else's now. Saying so tells the asker nothing a
-  // friend request to the same handle would not: it answers with whose it is.
-  if (typeof meant === "string" && meant !== "" && meant !== holder.userId) {
-    return {
-      ok: false,
-      status: 409,
-      reason: "handle_moved",
-      detail: "that handle belongs to somebody else now",
-    };
-  }
+  // The handle is somebody else's now, and nobody is asked. It is said only
+  // where an ask of the right person would have been let through, and it is
+  // counted like one, so it cannot be used to try ids against a handle for
+  // nothing: a stranger is told what a stranger is always told.
+  const moved = typeof meant === "string" && meant !== "" && meant !== holder.userId;
+  const MOVED = {
+    ok: false,
+    status: 409,
+    reason: "handle_moved",
+    detail: "that handle belongs to somebody else now",
+  } as const;
 
   const invited = { userId: holder.userId, handle, displayName: holder.displayName };
   const theirs = await read<MembershipItem>(
@@ -1001,7 +1055,11 @@ export async function inviteByHandle(
     SK.member(holder.userId),
     db,
   );
-  if (isActiveMember(theirs)) return { ok: true, invited: { ...invited, state: "member" } };
+  // Somebody in the calendar already. Whoever is asking can see who is in
+  // it, so which of the two answers they get tells them nothing new.
+  if (isActiveMember(theirs)) {
+    return moved ? MOVED : { ok: true, invited: { ...invited, state: "member" } };
+  }
   // A friend is the usual case, and the setting is then never read. Somebody
   // who has asked ME and had no answer is not somebody I have asked.
   const they = await between(table, actor, holder.userId, db);
@@ -1013,6 +1071,16 @@ export async function inviteByHandle(
       reason: "friends_only",
       detail: "they only take invites from friends",
     };
+  }
+  const TOO_MANY = {
+    ok: false,
+    status: 429,
+    reason: "invite_rate",
+    detail: "too many invites to people who are not your friends in the last hour; try again later",
+  } as const;
+  if (moved) {
+    if (they !== "friends" && !(await spendNonFriendInvite(table, actor, now, db))) return TOO_MANY;
+    return MOVED;
   }
   if (theirs?.wasRemoved === true && !isOwner(access.membership)) {
     return {
@@ -1035,14 +1103,7 @@ export async function inviteByHandle(
         detail: `you have asked them to ${KEPT_INVITES_MAX} things already; you can ask them to more once you are friends`,
       };
     }
-    if (!(await spendNonFriendInvite(table, actor, now, db))) {
-      return {
-        ok: false,
-        status: 429,
-        reason: "invite_rate",
-        detail: "too many invites to people who are not your friends in the last hour; try again later",
-      };
-    }
+    if (!(await spendNonFriendInvite(table, actor, now, db))) return TOO_MANY;
   }
 
   const invite: PendingInviteItem = {
@@ -1167,7 +1228,9 @@ async function standing(
     // invite at once, as replacing the link withdraws every copy of it.
     return canInvite(calendar, asker) ? { calendar, asker, prior, event: null } : null;
   }
-  if (event === undefined) return null;
+  // The event's id is sent to the person asked, who is not in the calendar,
+  // and their phone answers with it in a path (isMintedId).
+  if (event === undefined || !isMintedId(event.eventId)) return null;
   return { calendar, asker, prior, event };
 }
 
@@ -1538,16 +1601,22 @@ export async function waitingCalendarInvites(
   actor: UserId,
   db: DynamoDBDocumentClient = client(),
 ): Promise<WaitingCalendarInvite[]> {
-  const out: WaitingCalendarInvite[] = [];
   const mine = (await invitesFor(table, actor, db)).filter((i) => !isOneOffCalendarId(i.calendarId));
-  for (const { invite, found } of await reachedOf(table, actor, mine, db)) {
-    if (found.event !== null) continue;
+  const usable = (await reachedOf(table, actor, mine, db)).filter((one) => one.found.event === null);
+  // A few at a time, like the rest of what somebody is shown (eachOf), and
+  // each count stops after three pages: the calendar is somebody else's.
+  const each = await eachOf(usable, async ({ invite, found }) => {
     const { calendar, asker, prior } = found;
-    const [memberCount, eventCount] = await Promise.all([
-      countActive(table, invite.calendarId, SK_PREFIX.member, db),
-      countActive(table, invite.calendarId, SK_PREFIX.event, db),
+    const [memberCount, eventCount, atTheDoor] = await Promise.all([
+      countActive(table, invite.calendarId, SK_PREFIX.member, db, 3),
+      countActive(table, invite.calendarId, SK_PREFIX.event, db, 3),
+      read<JoinRequestItem>(table, calendarPk(invite.calendarId), SK.joinRequest(actor), db),
     ]);
-    out.push({
+    // They have said yes to this calendar already and an owner has not
+    // answered. Another person's invite to it, reaching them since, is not a
+    // second thing to answer. If the owner says no it is shown again.
+    if (atTheDoor !== undefined) return null;
+    return {
       calendarId: invite.calendarId,
       name: calendar.name,
       mode: calendar.mode,
@@ -1558,9 +1627,11 @@ export async function waitingCalendarInvites(
       invitedByName: asker.displayName,
       invitedAt: invite.invitedAt,
       requiresApproval: joinNeedsApproval(calendar, prior),
-    });
-  }
-  return out.sort((a, b) => (a.invitedAt > b.invitedAt ? -1 : 1));
+    };
+  });
+  return each
+    .filter((one): one is WaitingCalendarInvite => one !== null)
+    .sort((a, b) => (a.invitedAt > b.invitedAt ? -1 : 1));
 }
 
 export type AcceptResult =
@@ -1613,28 +1684,37 @@ export async function acceptInvite(
   if (isOwnPlansCalendarId(calendarId) || !isAskableCalendarId(calendarId)) return GONE;
   const pk = calendarPk(calendarId);
 
-  const [mine, prior, profile] = await Promise.all([
-    invitesFor(table, actor, db, calendarId),
+  // The record of them first, and what there is to act on second: `admit`
+  // is told what was read here, and says why the order matters.
+  const [prior, profile] = await Promise.all([
     read<MembershipItem>(table, pk, SK.member(actor), db),
     read<UserProfileItem>(table, userPk(actor), SK.profile(), db),
   ]);
+  const mine = await invitesFor(table, actor, db, calendarId);
   // Every invite to it that has reached them goes once one is used, whoever
   // made each. One that has not is left where it is (forgetReached).
   const reached = await reachedAmong(table, actor, mine, db);
   const tidy = (): Promise<unknown> => forgetThese(table, reached, db);
-
-  if (prior !== undefined && isActiveMember(prior)) {
+  // In already. Said to any member, whatever invites there are or are not.
+  const already = async (membership: MembershipItem): Promise<AcceptResult> => {
     const calendar = await read<CalendarItem>(table, pk, SK.meta(), db);
     if (calendar === undefined || calendar.status !== "active") return GONE;
     await tidy();
-    return { ok: true, outcome: "already", calendar, membership: prior };
-  }
+    return { ok: true, outcome: "already", calendar, membership };
+  };
+
+  if (prior !== undefined && isActiveMember(prior)) return already(prior);
   // One being kept until they answer a friend request cannot be used. They
   // are not shown it, so a yes to it could only come from a calendar id
   // learned some other way, and the answer is the one for no invite at all.
   // So it is the earliest of theirs that has reached them and still counts.
   const [usable] = await reachedOf(table, actor, reached, db);
   if (usable === undefined) {
+    // Two yeses sent together: the other one has let them in since the
+    // record was read, and an invite to something they are in is not one
+    // they can use (reachedOf). They are in, and are told so.
+    const since = await read<MembershipItem>(table, pk, SK.member(actor), db);
+    if (since !== undefined && isActiveMember(since)) return already(since);
     // With nothing they can use, the answer is about their own request and
     // nothing else: one left by an earlier yes is still waiting, and whether
     // an invite they cannot use is also here changes nothing they are told.
@@ -1659,9 +1739,11 @@ export async function acceptInvite(
     actor,
     displayName,
     { invitedBy: invite.invitedBy },
+    prior,
     // Somebody removed is let in here only by an owner's own invite, which
-    // `standing` has just checked against the record read above. Removed
-    // since that reading is a different matter, and is refused (admit).
+    // `standing` has just checked. That is the removal read above. Let in
+    // and removed again since that reading is a different matter, and is
+    // refused (admit).
     prior?.wasRemoved === true,
     now,
     db,
@@ -1728,10 +1810,10 @@ export async function approveJoin(
   }
 
   const pk = calendarPk(calendarId);
-  const [target, request] = await Promise.all([
-    read<MembershipItem>(table, pk, SK.member(userId), db),
-    read<JoinRequestItem>(table, pk, SK.joinRequest(userId), db),
-  ]);
+  // One after the other, the record of them first: `admit` is told what was
+  // read here, and says why the order matters.
+  const target = await read<MembershipItem>(table, pk, SK.member(userId), db);
+  const request = await read<JoinRequestItem>(table, pk, SK.joinRequest(userId), db);
   const tidy = (): Promise<unknown> =>
     db.send(new DeleteCommand({ TableName: table, Key: { PK: pk, SK: SK.joinRequest(userId) } }));
 
@@ -1749,13 +1831,20 @@ export async function approveJoin(
     userId,
     request.displayName,
     { invitedBy: request.invitedBy, inviteId: request.viaInviteToken },
-    // An owner is letting them in, which is how somebody removed comes back.
+    target,
+    // An owner is letting them in, which is how somebody removed comes back:
+    // from the removal read above, and not from one made since.
     true,
     now,
     db,
   );
   if (membership === null) {
-    return { ok: false, status: 409, detail: "nobody can be invited to your own plans" };
+    if (isOwnPlansCalendarId(calendarId)) {
+      return { ok: false, status: 409, detail: "nobody can be invited to your own plans" };
+    }
+    // Let in by another owner and removed again while this was on its way.
+    // The request it was answering went with them.
+    return { ok: false, status: 404, detail: "nobody with that id has asked to join" };
   }
   await tidy();
   return { ok: true, membership };

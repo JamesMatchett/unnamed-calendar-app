@@ -206,6 +206,13 @@ export interface MembershipItem extends BaseItem {
   /** Denormalised so departed and deleted users still render (§8.4, §8.5). */
   readonly displayName: string;
   readonly joinedAt: Instant;
+  /**
+   * How many times they have been let in, by any way in. Absent on a record
+   * from before it was counted, and for whoever made the calendar. A write
+   * that lets somebody in is made only if this is what its caller read, so
+   * one that was slow to arrive cannot undo a removal made since (`admit`).
+   */
+  readonly admissions?: number;
   readonly leftAt?: Instant;
   readonly removedAt?: Instant;
   /**

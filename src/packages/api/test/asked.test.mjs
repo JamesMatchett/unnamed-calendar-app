@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
 
-import { GetCommand, PutCommand, QueryCommand } from "@aws-sdk/lib-dynamodb";
+import { GetCommand, PutCommand, QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 
 import { SK, calendarPk, ownPlansCalendarId, userPk } from "@calder/core";
 import { TABLE, freshTable } from "./table.mjs";
@@ -26,8 +26,11 @@ const {
   createCalendar,
   createEvent,
   declineInvite,
+  declineJoin,
   editCalendar,
   inviteByHandle,
+  inviteLink,
+  joinByInvite,
   keptInvites,
   putProfile,
   removeMember,
@@ -130,6 +133,54 @@ const set = async (change) => {
   const { version } = await meta(TRIP);
   assert.equal((await editCalendar(TABLE, TRIP, JAMES, { ...change, version }, NOW, db)).ok, true);
 };
+
+/**
+ * A calendar from before ids were checked where one is made: every row of a
+ * good one, under another id.
+ */
+async function planted(calendarId, from) {
+  const rows = (
+    await db.send(
+      new QueryCommand({
+        TableName: TABLE,
+        KeyConditionExpression: "PK = :pk",
+        ExpressionAttributeValues: { ":pk": calendarPk(from) },
+        ConsistentRead: true,
+      }),
+    )
+  ).Items;
+  for (const row of rows) {
+    await db.send(new PutCommand({ TableName: TABLE, Item: { ...row, PK: calendarPk(calendarId), calendarId } }));
+  }
+}
+
+/** A client that stops at the first command `when` picks out, until it is let go. */
+function heldAt(when) {
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  let reached;
+  const there = new Promise((resolve) => (reached = resolve));
+  let once = false;
+  return {
+    release: () => release(),
+    there,
+    client: {
+      send: async (command) => {
+        if (!once && when(command)) {
+          once = true;
+          reached();
+          await held;
+        }
+        return db.send(command);
+      },
+    },
+  };
+}
+/** The first try at writing somebody's membership: every read is done by then. */
+const writesMember = (command) => String(command.input?.Item?.SK ?? "").startsWith("MEMBER#");
+/** The reading of one person's record in a calendar. */
+const readsMember = (userId) => (command) =>
+  command.input?.Key?.SK === SK.member(userId) && command.input?.ConsistentRead === true;
 
 /** Luke comes in as an ordinary member: asked by James, and let in. */
 async function lukeIsIn() {
@@ -533,22 +584,211 @@ test("an owner approving is still how somebody removed comes back", async () => 
 
 test("an invite to an id that is not an id is not listed among the calendars", async () => {
   await putProfile(TABLE, SARAH, { openInvites: true }, NOW, db);
-  for (const calendarId of ["../friends/01USERJAMES00000000000000", "01CALODD?x=10000000000000", "0".repeat(1000)]) {
-    assert.equal((await createCalendar(TABLE, calendarId, JAMES, "James", NEW, NOW, db)).ok, true);
+  await trip();
+  // The longest is as long as will still fit in an invite's key.
+  for (const calendarId of ["../friends/01USERJAMES00000000000000", "01CALODD?x=10000000000000", "0".repeat(900)]) {
+    // Nobody makes a calendar with such an id now. This one is every row of
+    // the trip under it, as a calendar from before that was checked.
+    assert.equal((await createCalendar(TABLE, calendarId, JAMES, "James", NEW, NOW, db)).status, 400);
+    await planted(calendarId, TRIP);
+    assert.equal((await meta(calendarId)).name, NEW.name);
     const asked = await inviteByHandle(TABLE, calendarId, JAMES, "sarah", NOW, db);
     assert.deepEqual([asked.ok, asked.status], [false, 404]);
     await db.send(
       new PutCommand({
         TableName: TABLE,
         Item: {
-          PK: userPk(SARAH), SK: `PENDINV#${calendarId.slice(0, 100)}#${JAMES}`, entityType: "pendingInvite",
+          PK: userPk(SARAH), SK: SK.pendingInviteForUser(calendarId, JAMES), entityType: "pendingInvite",
           calendarId, userId: SARAH, invitedBy: JAMES, invitedAt: NOW,
         },
       }),
     );
+    assert.equal((await invites(calendarId, SARAH)).length, 1);
     assert.equal((await acceptInvite(TABLE, calendarId, SARAH, "Sarah", LATER, db)).status, 404);
     assert.equal(await member(calendarId, SARAH), undefined);
     assert.equal(await request(calendarId, SARAH), undefined);
   }
   assert.deepEqual(await waitingCalendarInvites(TABLE, SARAH, db), []);
+  // The trip itself is listed once she is asked to it.
+  assert.equal((await inviteByHandle(TABLE, TRIP, JAMES, "sarah", NOW, db)).ok, true);
+  assert.deepEqual((await waitingCalendarInvites(TABLE, SARAH, db)).map((i) => i.calendarId), [TRIP]);
+});
+
+// --- what a fifth review found --------------------------------------------------
+
+/** Luke is made an owner beside James, by hand: the role has its own route. */
+async function lukeOwnsToo() {
+  await lukeIsIn();
+  await db.send(
+    new UpdateCommand({
+      TableName: TABLE,
+      Key: { PK: calendarPk(TRIP), SK: SK.member(LUKE) },
+      UpdateExpression: "SET #role = :owner",
+      ExpressionAttributeNames: { "#role": "role" },
+      ExpressionAttributeValues: { ":owner": "owner" },
+    }),
+  );
+}
+
+for (const [where, when] of [
+  ["as it goes to write", writesMember],
+  ["as it reads her record", readsMember(SARAH)],
+]) {
+  test(`one owner's slow approval does not put back somebody another owner let in and removed (held ${where})`, async () => {
+    await trip();
+    await lukeOwnsToo();
+    assert.equal((await inviteByHandle(TABLE, TRIP, JAMES, "sarah", NOW, db)).ok, true);
+    assert.equal((await acceptInvite(TABLE, TRIP, SARAH, "Sarah", NOW, db)).outcome, "requested");
+
+    const slow = heldAt(when);
+    const jamess = approveJoin(TABLE, TRIP, JAMES, SARAH, NOW, slow.client);
+    await slow.there;
+    // Luke lets her in and then removes her, in the same instant.
+    assert.equal((await approveJoin(TABLE, TRIP, LUKE, SARAH, NOW, db)).ok, true);
+    assert.equal((await removeMember(TABLE, TRIP, LUKE, SARAH, "removed", NOW, db)).ok, true);
+    slow.release();
+
+    const late = await jamess;
+    assert.deepEqual([late.ok, late.status], [false, 404]);
+    const now = await member(TRIP, SARAH);
+    assert.deepEqual([now.status, now.wasRemoved], ["removed", true]);
+    assert.equal(await request(TRIP, SARAH), undefined);
+  });
+}
+
+test("a request written by a yes that was slow to arrive is marked if they were removed in the meantime", async () => {
+  await trip();
+  assert.equal((await inviteByHandle(TABLE, TRIP, JAMES, "sarah", NOW, db)).ok, true);
+  // A second yes, held as it goes to leave its request. It has read a record
+  // of somebody never in the calendar.
+  const slow = heldAt((command) => command.input?.Item?.SK === SK.joinRequest(SARAH));
+  const second = acceptInvite(TABLE, TRIP, SARAH, "Sarah", NOW, slow.client);
+  await slow.there;
+  // The first lands, James lets her in, and then removes her.
+  assert.equal((await acceptInvite(TABLE, TRIP, SARAH, "Sarah", NOW, db)).outcome, "requested");
+  assert.equal((await approveJoin(TABLE, TRIP, JAMES, SARAH, NOW, db)).ok, true);
+  assert.equal((await removeMember(TABLE, TRIP, JAMES, SARAH, "removed", NOW, db)).ok, true);
+  assert.equal(await request(TRIP, SARAH), undefined);
+  slow.release();
+
+  assert.equal((await second).outcome, "requested");
+  // James is shown somebody he removed, and not somebody new.
+  assert.equal((await request(TRIP, SARAH)).previouslyRemoved, true);
+});
+
+test("a request written while its writer is being removed goes with them", async () => {
+  await trip();
+  assert.equal((await inviteByHandle(TABLE, TRIP, JAMES, "sarah", NOW, db)).ok, true);
+  const slowYes = heldAt((command) => command.input?.Item?.SK === SK.joinRequest(SARAH));
+  const second = acceptInvite(TABLE, TRIP, SARAH, "Sarah", NOW, slowYes.client);
+  await slowYes.there;
+  assert.equal((await acceptInvite(TABLE, TRIP, SARAH, "Sarah", NOW, db)).outcome, "requested");
+  assert.equal((await approveJoin(TABLE, TRIP, JAMES, SARAH, NOW, db)).ok, true);
+
+  // The removal has taken away what she left at the door and is held as it
+  // goes to mark her. Her slow yes writes its request into that gap, and
+  // reads a record that still shows nobody removed.
+  const slowRemoval = heldAt(
+    (command) => command.input?.Key?.SK === SK.member(SARAH) && command.input?.UpdateExpression !== undefined,
+  );
+  const removing = removeMember(TABLE, TRIP, JAMES, SARAH, "removed", NOW, slowRemoval.client);
+  await slowRemoval.there;
+  slowYes.release();
+  assert.equal((await second).outcome, "requested");
+  assert.equal((await request(TRIP, SARAH)).previouslyRemoved, false);
+
+  slowRemoval.release();
+  assert.equal((await removing).ok, true);
+  assert.equal(await request(TRIP, SARAH), undefined);
+  assert.equal((await member(TRIP, SARAH)).status, "removed");
+});
+
+test("a calendar somebody is waiting at the door of is not asked of them again", async () => {
+  await trip({ allowMemberInvites: true });
+  await lukeIsIn();
+  await putProfile(TABLE, MAYA, { displayName: "Maya", handle: "maya" }, NOW, db);
+  await befriend(JAMES, "maya", MAYA);
+  // Luke's invite is kept behind his friend request. James's is shown, and
+  // Maya says yes to it and waits for an owner.
+  assert.equal((await askFriend(TABLE, LUKE, "maya", NOW, db)).ok, true);
+  assert.equal((await inviteByHandle(TABLE, TRIP, LUKE, "maya", NOW, db)).ok, true);
+  assert.equal((await inviteByHandle(TABLE, TRIP, JAMES, "maya", NOW, db)).ok, true);
+  assert.equal((await acceptInvite(TABLE, TRIP, MAYA, "Maya", NOW, db)).outcome, "requested");
+  assert.deepEqual(await waitingCalendarInvites(TABLE, MAYA, db), []);
+
+  // She accepts Luke's request, and his invite reaches her. It is to the
+  // calendar she is already waiting for.
+  assert.equal((await acceptFriend(TABLE, MAYA, LUKE, LATER, db)).ok, true);
+  assert.equal((await invites(TRIP, MAYA)).length, 1);
+  assert.deepEqual(await waitingCalendarInvites(TABLE, MAYA, db), []);
+  // Saying yes to it is the same request, still waiting.
+  assert.deepEqual(await acceptInvite(TABLE, TRIP, MAYA, "Maya", LATER, db), { ok: true, outcome: "requested" });
+
+  // James turns her away. Luke's invite is hers to answer.
+  assert.equal((await inviteByHandle(TABLE, TRIP, LUKE, "maya", LATER, db)).ok, true);
+  assert.equal((await declineJoin(TABLE, TRIP, JAMES, MAYA, db)).ok, true);
+  assert.deepEqual((await waitingCalendarInvites(TABLE, MAYA, db)).map((i) => i.invitedByName), ["Luke"]);
+});
+
+test("the counts on calendars asked to are read together, and each stops after three pages", async () => {
+  // Six calendars of James's, and Sarah asked to each.
+  const ids = [];
+  for (let n = 0; n < 6; n += 1) {
+    const calendarId = `01CALMANY${n}`.padEnd(TRIP.length, "0");
+    assert.equal((await createCalendar(TABLE, calendarId, JAMES, "James", NEW, NOW, db)).ok, true);
+    assert.equal((await inviteByHandle(TABLE, calendarId, JAMES, "sarah", NOW, db)).ok, true);
+    ids.push(calendarId);
+  }
+  // The first holds twelve events of over a third of a megabyte each: five
+  // pages, were they all read.
+  for (let n = 0; n < 12; n += 1) {
+    const eventId = `01EVBIG${String(n).padStart(2, "0")}`.padEnd(25, "0");
+    const made = await createEvent(TABLE, ids[0], eventId, JAMES, { ...NEW_EVENT, description: "x".repeat(380_000) }, NOW, db);
+    assert.equal(made.ok, true);
+  }
+
+  let inFlight = 0;
+  let atOnce = 0;
+  const counted = new Map();
+  const watching = {
+    send: async (command) => {
+      if (command.input?.Select !== "COUNT") return db.send(command);
+      const what = `${command.input.ExpressionAttributeValues[":pk"]} ${command.input.ExpressionAttributeValues[":prefix"]}`;
+      counted.set(what, (counted.get(what) ?? 0) + 1);
+      inFlight += 1;
+      atOnce = Math.max(atOnce, inFlight);
+      try {
+        return await db.send(command);
+      } finally {
+        inFlight -= 1;
+      }
+    },
+  };
+  const listed = await waitingCalendarInvites(TABLE, SARAH, watching);
+  assert.equal(listed.length, 6);
+  // Not one calendar after another, which was two at once.
+  assert.ok(atOnce > 2, `at most ${atOnce} counts at once`);
+  // Three pages of the big calendar's events and no more, and one for the rest.
+  assert.equal(counted.get(`${calendarPk(ids[0])} EVENT#`), 3);
+  assert.equal(counted.get(`${calendarPk(ids[1])} EVENT#`), 1);
+  const big = listed.find((i) => i.calendarId === ids[0]);
+  assert.ok(big.eventCount > 0 && big.eventCount < 12, `counted ${big.eventCount}`);
+  assert.equal(big.memberCount, 1);
+});
+
+test("a link to a calendar whose id is not an id lets nobody in", async () => {
+  await trip({ requireApproval: false });
+  const odd = "../me/friends/01USERJAMES00000000000000?";
+  await planted(odd, TRIP);
+  const link = await inviteLink(TABLE, odd, JAMES, NOW, db);
+  assert.equal(link.ok, true);
+  const joined = await joinByInvite(TABLE, link.link.token, SARAH, "Sarah", NOW, db);
+  assert.deepEqual([joined.ok, joined.status], [false, 404]);
+  assert.equal(await member(odd, SARAH), undefined);
+  assert.equal(await request(odd, SARAH), undefined);
+
+  // The trip's own link does.
+  const good = await inviteLink(TABLE, TRIP, JAMES, NOW, db);
+  assert.equal((await joinByInvite(TABLE, good.link.token, SARAH, "Sarah", NOW, db)).outcome, "joined");
+  assert.equal((await member(TRIP, SARAH)).admissions, 1);
 });

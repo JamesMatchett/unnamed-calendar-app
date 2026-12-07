@@ -133,6 +133,18 @@ export async function removeMember(
         ReturnValues: "ALL_NEW",
       }),
     );
+    // And again what they left at the door, now the mark is on them. A yes
+    // of theirs on its way could have written a request between the first
+    // taking away and the mark, from a record that showed nobody removed. One
+    // written after this is marked by its own writer (askAtTheDoor).
+    if (status === "removed") {
+      await db.send(
+        new DeleteCommand({
+          TableName: table,
+          Key: { PK: calendarPk(calendarId), SK: SK.joinRequest(userId) },
+        }),
+      );
+    }
   } catch (cause) {
     if ((cause as { name?: string }).name !== "ConditionalCheckFailedException") throw cause;
     // Already out, by whichever write got there first. That one stands.

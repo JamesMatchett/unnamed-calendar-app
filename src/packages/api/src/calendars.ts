@@ -38,6 +38,7 @@ import {
   parsePictureRef,
   pictureKey,
   isOneOffCalendarId,
+  isMintedId,
   isOwnPlansCalendarId,
   isOwner,
   ownPlansCalendarId,
@@ -113,6 +114,11 @@ export async function createCalendar(
 ): Promise<Created> {
   if (isOwnPlansCalendarId(calendarId) && calendarId !== ownPlansCalendarId(actor)) {
     return { ok: false, status: 409, detail: "that calendar id belongs to another account" };
+  }
+  // The id is the phone's to make, and other people's phones are sent it and
+  // put it in paths (isMintedId). A person's own plans is sent to nobody.
+  if (!isOwnPlansCalendarId(calendarId) && !isMintedId(calendarId)) {
+    return { ok: false, status: 400, detail: "that is not a calendar id" };
   }
 
   // Only a bundled cover's key is kept on a create. A path into one phone's
