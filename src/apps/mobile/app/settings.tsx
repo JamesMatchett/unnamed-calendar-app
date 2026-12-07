@@ -2,13 +2,14 @@ import type { NotifyPrefs } from "@calder/core";
 import { NOTIFY_GROUPS } from "@calder/core";
 import { Ionicons } from "@expo/vector-icons";
 import { Stack, useRouter } from "expo-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Alert, ScrollView, Text, View } from "react-native";
 
 import { RowButton, Segmented, ToggleRow } from "@/components/form";
 import { Group, Muted } from "@/components/ui";
 import { API_BASE, ENVIRONMENT, LOCAL_ONLY } from "@/config";
 import {
+  adoptOpenInvites,
   clearAllData,
   examplesLoaded,
   getAppearance,
@@ -16,11 +17,13 @@ import {
   getNotifyPrefs,
   getBoolPref,
   loadExampleData,
+  openInvites,
   replayOnboarding,
   setAppearance,
   setBoolPref,
+  setOpenInvites,
 } from "@/db/repo";
-import { health, me } from "@/lib/api";
+import { health, me, profile } from "@/lib/api";
 import { providerLabel } from "@/lib/auth";
 import { getIdToken } from "@/lib/auth";
 import { loadSession } from "@/lib/session";
@@ -30,11 +33,15 @@ import type { Appearance } from "@/theme";
 import { APPEARANCES, radius, space, type, useTheme } from "@/theme";
 
 /**
- * Display settings for this device.
+ * Settings.
  *
- * Nothing here syncs: these are preferences about how the app draws, not state
- * anyone else in a calendar can see. They live in the meta table so they survive
- * a restart without needing another store.
+ * Almost all of it is about how this device draws things and does not sync:
+ * preferences, kept in the meta table so they survive a restart without
+ * needing another store. The exception is who may invite me, which the
+ * account holds (decision 56) because it is the server that honours it. The
+ * phone keeps a copy to draw the switch from and asks the account for the
+ * real answer whenever this screen opens, since it can be changed from
+ * another phone.
  */
 export default function SettingsScreen() {
   const t = useTheme();
@@ -49,8 +56,21 @@ export default function SettingsScreen() {
   const examples = useQuery("examples", () => examplesLoaded());
   const provider = useQuery("auth:provider", () => getAuthProvider());
   const notify = useQuery("notify:prefs", () => getNotifyPrefs());
+  const anyoneMayInvite = useQuery("pref:open_invites", () => openInvites());
   const [server, setServer] = useState<string>(ENVIRONMENT);
   const [account, setAccount] = useState<string>("Tap to check");
+
+  useEffect(() => {
+    if (LOCAL_ONLY) return;
+    void (async () => {
+      const token = await getIdToken();
+      if (token === null) return;
+      const held = await profile(token);
+      // No answer leaves the copy as it is. A change made here and not yet
+      // sent outranks the answer (adoptOpenInvites).
+      if (held.ok) adoptOpenInvites(held.value.profile.openInvites);
+    })();
+  }, []);
 
   return (
     <>
@@ -124,6 +144,23 @@ export default function SettingsScreen() {
             onChange={(next) => setBoolPref("countdown", next)}
           />
         </View>
+
+        {/* Worded for both sides of the change that makes invites friends
+            only (decision 54): until it lands anybody can invite anybody, so
+            saying "only friends can invite you" here would be untrue. */}
+        {LOCAL_ONLY ? null : (
+          <View style={{ gap: space.sm }}>
+            <Text style={{ ...type.label, color: t.color.textMuted }}>
+              Invites
+            </Text>
+            <ToggleRow
+              label="Let anyone invite me"
+              hint="Soon only your friends will be able to invite you to an event. Turn this on to keep taking invites from anybody who knows your handle."
+              value={anyoneMayInvite}
+              onChange={(next) => setOpenInvites(next)}
+            />
+          </View>
+        )}
 
         {/* Example data is a choice (alpha). A tester starts with their own
             empty calendar and can pull the examples in to see what a full

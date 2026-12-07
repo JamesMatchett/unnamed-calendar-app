@@ -69,6 +69,12 @@ export interface UserProfileItem extends BaseItem {
    * what makes it unique (§3.2).
    */
   readonly handle?: string;
+  /**
+   * "Let anyone invite me" (§7.3, decision 56). True only when the person
+   * turned it on; absent means off. Theirs alone to read: nothing shown to
+   * anybody else may carry it.
+   */
+  readonly openInvites?: boolean;
   readonly avatarUrl?: string;
   readonly tz: TimeZoneId;
   readonly locale: string;

@@ -51,6 +51,12 @@ export interface ProfileView {
   readonly displayName: string | null;
   readonly handle: string | null;
   readonly createdAt: string | null;
+  /**
+   * "Let anyone invite me" (decision 56). Off unless they turned it on. Here
+   * because this view is only ever the caller's own: `Person`, below, is what
+   * anybody else is shown, and it must never carry this.
+   */
+  readonly openInvites: boolean;
 }
 
 export type GetProfileResult =
@@ -87,6 +93,8 @@ function view(userId: UserId, item: StoredProfile | undefined): ProfileView {
     displayName: item?.displayName ?? item?.name ?? null,
     handle: item?.handle ?? null,
     createdAt: item?.createdAt ?? null,
+    // Exactly true, so that nothing else stored there could read as on.
+    openInvites: item?.openInvites === true,
   };
 }
 
@@ -192,11 +200,17 @@ async function claim(
 }
 
 /**
- * Set the name, the handle, or both. Creates the profile when the trigger did not.
+ * Set the name, the handle, who may invite me, or any of them together.
+ * Creates the profile when the trigger did not.
  *
  * A field left out is left alone. A phone that only changed the name must not
  * send the handle it last saw, or a rename made on another phone is undone by
- * the next edit here.
+ * the next edit here. The same goes for `openInvites`: a rename must never
+ * switch it either way.
+ *
+ * `openInvites` is taken only as true or false. Anything else is refused and
+ * not guessed at, because a setting that widens who can reach somebody should
+ * not be turned on by a client's mistake.
  *
  * Idempotent, because the app queues this and retries it: the same body twice
  * is one profile and one claim. Re-sending your own handle is the ordinary
@@ -205,12 +219,24 @@ async function claim(
 export async function putProfile(
   table: string,
   userId: UserId,
-  body: { readonly displayName?: unknown; readonly handle?: unknown },
+  body: {
+    readonly displayName?: unknown;
+    readonly handle?: unknown;
+    readonly openInvites?: unknown;
+  },
   now: Instant,
   db: DynamoDBDocumentClient = client(),
 ): Promise<PutProfileResult> {
-  if (body.displayName === undefined && body.handle === undefined) {
-    return { ok: false, status: 400, detail: "displayName or handle is required" };
+  if (body.displayName === undefined && body.handle === undefined && body.openInvites === undefined) {
+    return { ok: false, status: 400, detail: "displayName, handle or openInvites is required" };
+  }
+
+  let open: boolean | undefined;
+  if (body.openInvites !== undefined) {
+    if (typeof body.openInvites !== "boolean") {
+      return { ok: false, status: 400, detail: "openInvites must be true or false" };
+    }
+    open = body.openInvites;
   }
 
   let name: string | undefined;
@@ -265,12 +291,14 @@ export async function putProfile(
         "SET updatedAt = :now, " +
         (name === undefined ? "" : "displayName = :name, ") +
         (handle === undefined ? "" : "handle = :handle, ") +
+        (open === undefined ? "" : "openInvites = :open, ") +
         "entityType = if_not_exists(entityType, :type), " +
         "userId = if_not_exists(userId, :me), " +
         "createdAt = if_not_exists(createdAt, :now)",
       ExpressionAttributeValues: {
         ...(name === undefined ? {} : { ":name": name }),
         ...(handle === undefined ? {} : { ":handle": handle }),
+        ...(open === undefined ? {} : { ":open": open }),
         ":now": now,
         ":type": "user",
         ":me": userId,
@@ -301,6 +329,7 @@ export async function putProfile(
       ...current,
       ...(name === undefined ? {} : { displayName: name }),
       ...(handle === undefined ? {} : { handle }),
+      ...(open === undefined ? {} : { openInvites: open }),
       createdAt: current?.createdAt ?? now,
     }),
   };

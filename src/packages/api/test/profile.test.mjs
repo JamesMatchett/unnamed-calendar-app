@@ -16,7 +16,8 @@ import { TABLE, freshTable } from "./table.mjs";
  * partial states the two-write design admits are both recoverable.
  */
 
-const { getProfile, putProfile, route, useClient, UID_CLAIM } = await import("../dist/index.mjs");
+const { acceptFriend, askFriend, getProfile, listFriends, putProfile, route, useClient, UID_CLAIM } =
+  await import("../dist/index.mjs");
 
 const JAMES = "01USERJAMES00000000000000";
 const LUKE = "01USERLUKE000000000000000";
@@ -77,7 +78,7 @@ test("the trigger's profile reads back with the provider's name and no handle", 
   await triggerProfile(JAMES, "James");
   const result = await getProfile(TABLE, JAMES, db);
   assert.equal(result.ok, true);
-  assert.deepEqual(result.profile, { userId: JAMES, displayName: "James", handle: null, createdAt: NOW });
+  assert.deepEqual(result.profile, { userId: JAMES, displayName: "James", handle: null, createdAt: NOW, openInvites: false });
 });
 
 // --- writing ------------------------------------------------------------------
@@ -86,7 +87,7 @@ test("choosing a name and handle writes the profile and the claim", async () => 
   await triggerProfile(JAMES, "James Matchett");
   const result = await putProfile(TABLE, JAMES, { displayName: "James", handle: "james" }, NOW, db);
   assert.equal(result.ok, true);
-  assert.deepEqual(result.profile, { userId: JAMES, displayName: "James", handle: "james", createdAt: NOW });
+  assert.deepEqual(result.profile, { userId: JAMES, displayName: "James", handle: "james", createdAt: NOW, openInvites: false });
 
   const item = await stored(JAMES);
   assert.equal(item.displayName, "James");
@@ -325,6 +326,78 @@ const request = (routeKey, body) => ({
   ...(body === undefined ? {} : { body: JSON.stringify(body) }),
 });
 
+// --- who may invite me (decision 56) ----------------------------------------------
+
+test("anyone-may-invite-me is off until turned on, and goes off again", async () => {
+  await triggerProfile(JAMES, "James");
+  assert.equal((await getProfile(TABLE, JAMES, db)).profile.openInvites, false);
+
+  const on = await putProfile(TABLE, JAMES, { openInvites: true }, NOW, db);
+  assert.equal(on.ok, true);
+  assert.equal(on.profile.openInvites, true);
+  assert.equal((await stored(JAMES)).openInvites, true);
+  assert.equal((await getProfile(TABLE, JAMES, db)).profile.openInvites, true);
+  // Nothing else on the profile moved, and no handle was claimed by it.
+  assert.equal(on.profile.displayName, "James");
+  assert.equal(on.profile.handle, null);
+
+  const off = await putProfile(TABLE, JAMES, { openInvites: false }, LATER, db);
+  assert.equal(off.profile.openInvites, false);
+  assert.equal((await getProfile(TABLE, JAMES, db)).profile.openInvites, false);
+});
+
+test("it is taken only as true or false, and a wrong value changes nothing", async () => {
+  await putProfile(TABLE, JAMES, { displayName: "James", handle: "james" }, NOW, db);
+  for (const wrong of ["true", "false", 1, 0, null, {}, []]) {
+    const result = await putProfile(TABLE, JAMES, { openInvites: wrong }, LATER, db);
+    assert.equal(result.status, 400, `${JSON.stringify(wrong)} should be refused`);
+  }
+  // Refused whole: a good name sent with a bad setting is not half applied.
+  const mixed = await putProfile(TABLE, JAMES, { displayName: "Jim", openInvites: "yes" }, LATER, db);
+  assert.equal(mixed.status, 400);
+  const now = (await getProfile(TABLE, JAMES, db)).profile;
+  assert.equal(now.openInvites, false);
+  assert.equal(now.displayName, "James");
+  assert.equal("openInvites" in (await stored(JAMES)), false);
+});
+
+test("a rename or a new handle leaves it as it was, on or off", async () => {
+  await putProfile(TABLE, JAMES, { displayName: "James", handle: "james", openInvites: true }, NOW, db);
+  await putProfile(TABLE, JAMES, { displayName: "Jim" }, LATER, db);
+  const moved = await putProfile(TABLE, JAMES, { handle: "jim" }, LATER, db);
+  assert.equal(moved.profile.openInvites, true);
+  assert.equal((await getProfile(TABLE, JAMES, db)).profile.openInvites, true);
+
+  await putProfile(TABLE, JAMES, { openInvites: false }, LATER, db);
+  const again = await putProfile(TABLE, JAMES, { displayName: "James" }, LATER, db);
+  assert.equal(again.profile.openInvites, false);
+});
+
+test("a stored value that is not exactly true reads as off", async () => {
+  await db.send(
+    new PutCommand({
+      TableName: TABLE,
+      Item: { PK: userPk(JAMES), SK: SK.profile(), entityType: "user", createdAt: NOW, openInvites: "true" },
+    }),
+  );
+  assert.equal((await getProfile(TABLE, JAMES, db)).profile.openInvites, false);
+});
+
+test("nobody else is shown it: not by asking, not as a friend", async () => {
+  await putProfile(TABLE, JAMES, { displayName: "James", handle: "james", openInvites: true }, NOW, db);
+  await putProfile(TABLE, LUKE, { displayName: "Luke", handle: "luke" }, NOW, db);
+
+  const asked = await askFriend(TABLE, LUKE, "james", NOW, db);
+  assert.deepEqual(asked.person, { userId: JAMES, handle: "james", displayName: "James", state: "requested" });
+
+  await acceptFriend(TABLE, JAMES, LUKE, LATER, db);
+  const lists = await listFriends(TABLE, LUKE, db);
+  assert.deepEqual(Object.keys(lists.friends[0]).sort(), ["displayName", "handle", "since", "userId"]);
+  assert.equal(JSON.stringify(lists).includes("openInvites"), false);
+  // And Luke's own profile says nothing of James's choice.
+  assert.equal((await getProfile(TABLE, LUKE, db)).profile.openInvites, false);
+});
+
 const parse = (result) => JSON.parse(result.body);
 
 test("GET /v1/me/profile is 404 until the trigger or a PUT has written one", async () => {
@@ -340,12 +413,23 @@ test("PUT then GET /v1/me/profile round-trips, and a conflict is a 409 the app c
 
   const get = await route(request("GET /v1/me/profile"));
   assert.equal(get.statusCode, 200);
-  assert.deepEqual(parse(get).profile, { userId: JAMES, displayName: "James", handle: "james", createdAt: parse(get).profile.createdAt });
+  assert.deepEqual(parse(get).profile, { userId: JAMES, displayName: "James", handle: "james", createdAt: parse(get).profile.createdAt, openInvites: false });
 
   await putProfile(TABLE, LUKE, { displayName: "Luke", handle: "luke" }, NOW, db);
   const clash = await route(request("PUT /v1/me/profile", { displayName: "James", handle: "luke" }));
   assert.equal(clash.statusCode, 409);
   assert.equal(parse(clash).error, "conflict");
+});
+
+test("PUT /v1/me/profile takes the setting on its own, and it is the caller's alone", async () => {
+  const put = await route(request("PUT /v1/me/profile", { openInvites: true }));
+  assert.equal(put.statusCode, 200);
+  assert.equal(parse(put).profile.openInvites, true);
+  assert.equal(parse(await route(request("GET /v1/me/profile"))).profile.openInvites, true);
+
+  const bad = await route(request("PUT /v1/me/profile", { openInvites: "true" }));
+  assert.equal(bad.statusCode, 400);
+  assert.equal(parse(await route(request("GET /v1/me/profile"))).profile.openInvites, true);
 });
 
 test("a token without a uid cannot read or write a profile", async () => {
