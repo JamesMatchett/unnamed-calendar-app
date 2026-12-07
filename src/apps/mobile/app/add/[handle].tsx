@@ -1,11 +1,11 @@
 import { Ionicons } from "@expo/vector-icons";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
-import { useState } from "react";
 import { ScrollView, Text, View } from "react-native";
 
 import { PrimaryButton } from "@/components/form";
 import { Card, EmptyState, Muted } from "@/components/ui";
 import {
+  acceptFriendRequest,
   getProfile,
   normaliseHandle,
   personByHandle,
@@ -13,18 +13,23 @@ import {
   sendFriendRequest,
 } from "@/db/repo";
 import { useQuery } from "@/lib/useQuery";
-import { radius, space, type, useTheme } from "@/theme";
+import { space, type, useTheme } from "@/theme";
 
 /**
- * Where a scanned code lands: "Add Priya?" (§7.3).
+ * Where a scanned code, or a handle typed into People, lands: "Add Priya?"
+ * (§7.3).
  *
  * The handle comes from the path. A code made by an older build also carries
  * a name in the query string, and it is still shown when it is there; a code
- * made now carries the handle alone (friendUrl in lib/share). There is no
- * server to ask who a handle belongs to, so a name is something the code
- * asserts rather than something the app knows, and this screen leads with the
- * handle, which is the part that will be verified when there is something to
- * verify it against.
+ * made now carries the handle alone (friendUrl in lib/share). The server is
+ * not asked who a handle belongs to before the button is pressed, because the
+ * only way to ask is to send the request (decision 54). So a name here is
+ * something the code asserts, and this screen leads with the handle. The
+ * server's name replaces it once the request has gone.
+ *
+ * What is shown after the button is read from the row, not remembered by the
+ * screen: a request the server turns away (nobody has that handle) takes the
+ * row with it, and the screen goes back to offering the button.
  *
  * Nothing is written until the button is pressed. A link that adds somebody the
  * moment it opens is a link that adds somebody when it is tapped by accident,
@@ -40,7 +45,6 @@ export default function AddByHandleScreen() {
 
   const me = useQuery("profile", () => getProfile());
   const known = useQuery(`person:${handle}`, () => personByHandle(handle));
-  const [sent, setSent] = useState(false);
 
   if (handle.length === 0) {
     return (
@@ -78,8 +82,8 @@ export default function AddByHandleScreen() {
     // the link and backs out has not asked for a stranger in their directory.
     const userId = known?.user_id ?? rememberScannedPerson(handle, offered);
     if (!userId) return;
-    sendFriendRequest(userId);
-    setSent(true);
+    if (already === "pending_in") acceptFriendRequest(userId);
+    else sendFriendRequest(userId);
   };
 
   return (
@@ -110,13 +114,17 @@ export default function AddByHandleScreen() {
           ) : null}
         </View>
 
-        {sent || already === "pending_out" ? (
+        {already === "pending_out" ? (
           <Card style={{ gap: space.sm, alignItems: "center" }}>
             <Ionicons name="checkmark-circle" size={26} color={t.color.accent} />
-            <Text style={{ ...type.label, color: t.color.text }}>Request sent</Text>
+            <Text style={{ ...type.label, color: t.color.text }}>
+              {known?.unsent ? "Request ready to send" : "Request sent"}
+            </Text>
             <Muted>
-              They will see it next time they open Cal&der. You will both appear
-              in each other's people list once they say yes.
+              {known?.unsent
+                ? "It goes as soon as this phone can reach Cal&der."
+                : "They will see it next time they open Cal&der."}{" "}
+              You will both appear in each other's people list once they say yes.
             </Muted>
           </Card>
         ) : already === "accepted" ? (
@@ -146,21 +154,6 @@ export default function AddByHandleScreen() {
           </View>
         )}
 
-        {!known ? (
-          <View
-            style={{
-              padding: space.md,
-              borderRadius: radius.md,
-              backgroundColor: t.color.accentSoft,
-            }}
-          >
-            <Text style={{ ...type.caption, color: t.color.text }}>
-              This alpha keeps everything on this phone, so adding them here
-              records it on your side only. They will not see the request until
-              accounts are talking to each other.
-            </Text>
-          </View>
-        ) : null}
       </ScrollView>
     </>
   );

@@ -18,15 +18,21 @@ import { pickedFile, uploadCover, uploadEventPhoto } from "@/lib/pictures";
 import { applyCalendar, applyChanges, applyItem, applyMembership } from "./apply";
 import { getDb, notifyChanged } from "./client";
 import {
+  type ServerFriends,
   type WaitingInvite,
+  adoptAsked,
   adoptInvited,
   forgetAsked,
+  forgetFriendAsk,
   knownIdentity,
+  queuePhoneOnlyRequests,
+  replaceFriends,
   replaceWaitingInvites,
   setEventPhotoRef,
   setIdentity,
   updateCalendar,
   updateProfile,
+  withdrawIfTakenBack,
 } from "./repo";
 import { adoptOwnPlansId } from "./seed";
 
@@ -172,10 +178,16 @@ async function run(): Promise<SyncResult> {
   const uid = uidFromToken(token);
   if (uid !== null) adoptOwnPlansId(db, uid);
 
+  // Before the push that sends them, and once only (decision 55).
+  queuePhoneOnlyRequests();
+
   let pushed = await push(db, token);
   if (pushed.refused !== null) await handleRefused(db, token, pushed.refused);
   const pulled = pushed.stopped === "unauthenticated" ? { applied: 0, failed: null } : await pull(db, token);
-  if (pushed.stopped !== "unauthenticated") await pullInvites(token);
+  if (pushed.stopped !== "unauthenticated") {
+    await pullInvites(token);
+    await pullFriends(token);
+  }
 
   // Pictures picked on this phone go up last, covers and then event photos,
   // and then the queue is drained once more to send the edits that set them.
@@ -421,6 +433,8 @@ interface Acknowledged {
   rsvp?: RsvpItem;
   /** Who a handle turned out to be, when somebody was asked to a one-off event. */
   invited?: { userId: string; handle: string; displayName: string };
+  /** Who a handle turned out to be, when somebody was asked to be friends. */
+  person?: { userId: string; handle: string; displayName: string; state: "requested" | "friends" };
 }
 
 /** The calendar and handle of a queued invite to a one-off event, from its path. */
@@ -429,6 +443,39 @@ const askedPath = (path: string): { calendarId: string; handle: string } | null 
   return found?.[1] !== undefined && found[2] !== undefined
     ? { calendarId: found[1], handle: found[2] }
     : null;
+};
+
+/** The handle of a queued friend request, from its path. */
+const friendAskPath = (path: string): string | null =>
+  /^\/v1\/me\/friend-requests\/([^/]+)$/.exec(path)?.[1] ?? null;
+
+/** A write about a friend (queueFriendWrite in the repo). It belongs to no calendar. */
+const isFriendWrite = (row: QueuedRow): boolean => row.mutation_id.startsWith("friend:");
+
+/**
+ * A 404 that is the server's own answer, not the lack of a route.
+ *
+ * The API says `not_found`, and nothing else, in the body of every 404 it
+ * means. One without it came from in front of the API, and one that also
+ * names a `routeKey` came from an API too old to know the route. Either way
+ * this build is talking to a server that does not have it yet.
+ */
+/**
+ * Whether a request that failed may have been acted on all the same.
+ *
+ * No answer in time, an answer that could not be read, and a 5xx all leave
+ * that open. An answer from the API that refuses, an answer from in front of
+ * it, and no connection at all do not.
+ */
+const mayHaveArrived = (error: ApiFailure): boolean =>
+  error.kind === "timeout" ||
+  error.kind === "malformed" ||
+  (error.kind === "status" && error.status >= 500);
+
+const saidNotFound = (error: ApiFailure): boolean => {
+  if (error.kind !== "status" || error.status !== 404) return false;
+  const body = error.body as { error?: unknown; routeKey?: unknown } | undefined;
+  return body?.error === "not_found" && body.routeKey === undefined;
 };
 
 /**
@@ -456,6 +503,23 @@ const askedPath = (path: string): { calendarId: string; handle: string } | null 
  * behind it depends on it, so when it might work later the drain carries on
  * past it; and a 409 for it is handed back as `refused`, because a handle the
  * server gave to somebody else is something the person has to be told.
+ *
+ * A write about a friend is treated like any other, order included: an
+ * accept that went after the removal queued behind it would undo the removal.
+ * Two things differ, and both hold back every friend write still to come in
+ * this drain, so that none overtakes another.
+ *
+ *   - When the server has no such route (saidNotFound) the write is kept and
+ *     the drain carries on: dropping it would lose a friend request, and tell
+ *     whoever made it that nobody has that handle, on the word of a server
+ *     that was never asked.
+ *   - While the profile write is still queued, wherever in the queue it is.
+ *     Asking needs a handle on the account, and that write may be the one
+ *     that claims it: sent first, a request would be refused and dropped.
+ *
+ * A friend request is counted as attempted from the moment it is sent, and
+ * uncounted when the answer shows it was not acted on. That count is how a
+ * cancel knows whether the request may be out there (removeFriend).
  */
 async function push(
   db: ReturnType<typeof getDb>,
@@ -473,8 +537,20 @@ async function push(
   let count = 0;
   let failed: string | null = null;
   let refused: QueuedRow | null = null;
+  let friendsHeld = false;
+  const profileQueued = (): boolean =>
+    (db.getFirstSync<{ n: number }>(
+      "SELECT COUNT(*) AS n FROM mutation_queue WHERE path = ?",
+      [PROFILE_PATH],
+    )?.n ?? 0) > 0;
 
   for (const row of rows) {
+    if (isFriendWrite(row)) {
+      friendsHeld ||= profileQueued();
+      if (friendsHeld) continue;
+    }
+    const asking = friendAskPath(row.path) !== null;
+
     let body: unknown;
     try {
       body = JSON.parse(row.body) as unknown;
@@ -482,25 +558,47 @@ async function push(
       body = {};
     }
 
+    if (asking) {
+      db.runSync("UPDATE mutation_queue SET attempts = attempts + 1 WHERE mutation_id = ?", [
+        row.mutation_id,
+      ]);
+    }
     const result = await call<Acknowledged>({ method: row.method, path: row.path, body, token });
 
     if (result.ok) {
+      const { person } = result.value;
       db.withTransactionSync(() => {
         remove(db, row);
         acknowledge(db, result.value);
+        if (person !== undefined) withdrawIfTakenBack(db, person);
       });
       // After the transaction: moving a person to their real id runs its own.
       if (result.value.invited !== undefined) adoptInvited(result.value.invited);
+      if (person !== undefined) {
+        const meant = adoptAsked(person);
+        if (meant !== null) {
+          Alert.alert(
+            `${meant} wasn't added`,
+            `&${person.handle} is somebody else's handle now, so the request was taken back. Ask ${meant} for their new one.`,
+          );
+        }
+      }
       count += 1;
       continue;
     }
 
     const { error } = result;
+    if (asking && !mayHaveArrived(error)) {
+      db.runSync("UPDATE mutation_queue SET attempts = 0 WHERE mutation_id = ?", [row.mutation_id]);
+    }
     if (error.kind === "status" && error.status === 401) {
       return { count, failed: "session rejected; sign in again", stopped: "unauthenticated", refused };
     }
 
-    if (error.kind === "status" && error.status >= 400 && error.status < 500) {
+    const noRoute =
+      isFriendWrite(row) && error.kind === "status" && error.status === 404 && !saidNotFound(error);
+
+    if (error.kind === "status" && error.status >= 400 && error.status < 500 && !noRoute) {
       if (__DEV__) console.warn(`[sync] dropped ${row.method} ${row.path}: ${describe(error)}`);
       if (row.path === PROFILE_PATH && error.status === 409) {
         // Kept until handleRefused knows what the account does hold.
@@ -537,6 +635,18 @@ async function push(
           );
         }
       }
+      // The same for a friend request: they would sit under "Asked" until the
+      // server's list next replaced it, with nothing to say why they went.
+      const askedHandle = friendAskPath(row.path);
+      if (askedHandle !== null) {
+        const name = forgetFriendAsk(askedHandle);
+        if (name !== null && error.status === 404) {
+          Alert.alert(
+            `${name} wasn't added`,
+            `Nobody on Cal&der has the handle &${askedHandle} yet. Check it with them and try again.`,
+          );
+        }
+      }
       // An event edit that carried a photo's reference and was refused. If
       // the reference was what the server would not take (its upload never
       // arrived, or was not a picture), the row still holds it, nothing in
@@ -551,12 +661,24 @@ async function push(
       continue;
     }
 
+    // A friend request's attempts were counted before it went, and mean
+    // something (above), so only the reason is kept for one.
     db.runSync(
-      "UPDATE mutation_queue SET attempts = attempts + 1, last_error = ? WHERE mutation_id = ?",
+      asking
+        ? "UPDATE mutation_queue SET last_error = ? WHERE mutation_id = ?"
+        : "UPDATE mutation_queue SET attempts = attempts + 1, last_error = ? WHERE mutation_id = ?",
       [describe(error), row.mutation_id],
     );
     if (row.path === PROFILE_PATH) {
       failed = describe(error);
+      continue;
+    }
+    // Nothing but another friend write depends on it, and those now wait.
+    // Still a failure, so that the next attempt is spaced out like any other
+    // and not made at once.
+    if (noRoute) {
+      failed = describe(error);
+      friendsHeld = true;
       continue;
     }
     return { count, failed: describe(error), stopped: "unreachable", refused };
@@ -734,6 +856,24 @@ async function pullInvites(token: string): Promise<void> {
     token,
   });
   if (waiting.ok && Array.isArray(waiting.value.invites)) replaceWaitingInvites(waiting.value.invites);
+}
+
+/**
+ * Who my friends are, whom I have asked and who has asked me.
+ *
+ * Asked for on every sync, like the invites and for the same reason: a
+ * request from somebody, or their yes to mine, is in no feed. No answer
+ * leaves what the phone holds alone. So does an answer that arrives while a
+ * friend write of mine is still queued (replaceFriends), which the next sync
+ * sends first.
+ */
+async function pullFriends(token: string): Promise<void> {
+  const lists = await call<ServerFriends>({ method: "GET", path: "/v1/me/friends", token });
+  if (!lists.ok) return;
+  const { friends, sent, waiting } = lists.value;
+  if (Array.isArray(friends) && Array.isArray(sent) && Array.isArray(waiting)) {
+    replaceFriends({ friends, sent, waiting });
+  }
 }
 
 // --- labels ----------------------------------------------------------------

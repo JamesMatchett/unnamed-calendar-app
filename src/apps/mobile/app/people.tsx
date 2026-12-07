@@ -10,6 +10,7 @@ import type { FriendGrants } from "@/db/repo";
 import {
   acceptFriendRequest,
   getProfile,
+  normaliseHandle,
   answerEventInvite,
   answerInvite,
   listEventInvitesForMe,
@@ -23,6 +24,8 @@ import {
   sendFriendRequest,
   serverInviteCalendar,
 } from "@/db/repo";
+import { HANDLE_MIN } from "@calder/core";
+
 import { formatDateRange, formatDayShort, formatEventTime } from "@/lib/format";
 import { answerWaitingInvite, tellAnswer } from "@/lib/invites";
 import { shareMyLink } from "@/lib/share";
@@ -32,10 +35,11 @@ import { radius, space, type, useTheme } from "@/theme";
 /**
  * People: a destination, not a feed (§3.5).
  *
- * Invites sit at the top because they are waiting on an answer. Connections are
- * DERIVED from shared calendar membership (§7.2) — there is no friends graph,
- * no requests to send and nothing to search, because the graph already exists
- * implicitly in who you have planned with.
+ * Invites sit at the top because they are waiting on an answer. Friends and
+ * the requests either way are the server's (§7.3, decisions 54 and 55): what
+ * is drawn is this phone's copy of its answer, and adding, accepting,
+ * ignoring and removing are queued writes like any other. The suggestions
+ * underneath are still derived from who you have planned with (§7.2).
  */
 export default function PeopleScreen() {
   const t = useTheme();
@@ -53,6 +57,26 @@ export default function PeopleScreen() {
   const history = useQuery("people-notifs", () => listPeopleNotifications());
   const results = useQuery(`search:${query}`, () => searchPeople(query));
   const searching = query.trim().length > 0;
+
+  // Search reads this phone, so it only finds people it has already met.
+  // Anybody else is reached by their handle, which goes to the server as a
+  // friend request: there is no asking who holds a handle without making one
+  // (§7.3). Offered only when what was typed IS a handle, sigil aside, so a
+  // name with a space in it is not squeezed into one nobody typed.
+  const typed = query.trim().replace(/^[&@]+/, "").toLowerCase();
+  const addable =
+    typed.length >= HANDLE_MIN &&
+    typed === normaliseHandle(typed) &&
+    typed !== normaliseHandle(profile.handle) &&
+    !results.some((p) => p.handle === typed);
+
+  // A nudge to bring somebody in, under a search that found few people or
+  // nobody. Only once enough has been typed to be a name, or it would sit
+  // under the first keystroke. Asked as a question, because search reads this
+  // phone: finding nobody means this phone has not met them, not that they
+  // have no account, and there is no asking the server who has one (§7.3).
+  const mightNotBeHere =
+    typed.length >= NAME_MIN && /\p{L}/u.test(typed) && results.length <= FEW_RESULTS;
 
   // Opening the surface is the acknowledgement. Invites are unaffected: they
   // stay live until answered, which is the whole reason they are not news.
@@ -274,18 +298,26 @@ export default function PeopleScreen() {
             ))}
           </View>
 
+          {addable ? (
+            <Card style={{ gap: space.xs }}>
+              <Pressable
+                onPress={() =>
+                  router.push({ pathname: "/add/[handle]", params: { handle: typed } })
+                }
+                accessibilityRole="button"
+              >
+                <Text style={{ ...type.label, color: t.color.accent }}>Add &{typed}</Text>
+              </Pressable>
+              <Muted>
+                If that is somebody's handle, this asks them to be friends.
+              </Muted>
+            </Card>
+          ) : null}
+
           {searching ? (
             results.length === 0 ? (
-              <Card style={{ gap: space.sm }}>
-                <Muted>Nobody matching "{query.trim()}".</Muted>
-                <Pressable
-                  onPress={invite}
-                  accessibilityRole="button"
-                >
-                  <Text style={{ ...type.label, color: t.color.accent }}>
-                    Invite them to Cal&der
-                  </Text>
-                </Pressable>
+              <Card>
+                <Muted>Nobody you've met matches "{query.trim()}".</Muted>
               </Card>
             ) : (
               <Card style={{ gap: space.lg }}>
@@ -317,6 +349,20 @@ export default function PeopleScreen() {
                 ))}
               </Card>
             )
+          ) : null}
+
+          {mightNotBeHere ? (
+            <Pressable
+              onPress={invite}
+              accessibilityRole="button"
+              hitSlop={8}
+              style={{ paddingHorizontal: space.xs }}
+            >
+              <Text style={{ ...type.caption, color: t.color.textMuted }}>
+                Not on Cal&der yet?{" "}
+                <Text style={{ color: t.color.accent }}>Invite them to join</Text>
+              </Text>
+            </Pressable>
           ) : null}
         </View>
 
@@ -390,7 +436,9 @@ export default function PeopleScreen() {
                   key={p.user_id}
                   person={p}
                   onPress={() => openPerson(p.user_id)}
-                  context="waiting for them"
+                  // Said apart, because "waiting for them" is untrue of a
+                  // request that has not reached them.
+                  context={p.unsent ? "not sent yet" : "waiting for them"}
                   actions={[
                     { label: "Cancel", onPress: () => removeFriend(p.user_id) },
                   ]}
@@ -469,6 +517,11 @@ export default function PeopleScreen() {
     </>
   );
 }
+
+/** The fewest characters that are taken to be a name somebody is looking for. */
+const NAME_MIN = 3;
+/** How few results still leave room for "perhaps they are not here". */
+const FEW_RESULTS = 2;
 
 /** What this friend can see of you, in three words (§7.4). */
 const grantLabel = (g: FriendGrants | null): string =>
