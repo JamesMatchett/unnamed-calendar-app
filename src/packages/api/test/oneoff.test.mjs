@@ -385,13 +385,9 @@ test("removing a guest withdraws the invites that guest made", async () => {
   assert.equal(await member(DINNER_CAL, LUKE), undefined);
 });
 
-test("nobody is asked by name to an ordinary calendar, or to a person's own plans", async () => {
-  await createCalendar(TABLE, TRIP, JAMES, "James", NEW, NOW, db);
-  const trip = await inviteByHandle(TABLE, TRIP, JAMES, "sarah", NOW, db);
-  assert.equal(trip.ok, false);
-  assert.equal(trip.status, 409);
-  assert.equal(await invite(TRIP, SARAH), undefined);
-
+test("nobody is asked by name to a person's own plans", async () => {
+  // An ordinary calendar takes people by name too (decision 58), and
+  // test/asked.test.mjs is about that.
   const mine = ownPlansCalendarId(JAMES);
   await createCalendar(TABLE, mine, JAMES, "James", NEW, NOW, db);
   const own = await inviteByHandle(TABLE, mine, JAMES, "sarah", NOW, db);
@@ -517,10 +513,12 @@ test("an invite somebody wrote for themselves lets them into nothing", async () 
   assert.equal((await acceptInvite(TABLE, DINNER_CAL, LUKE, "Luke", LATER, db)).ok, false);
   assert.deepEqual(await waitingInvites(TABLE, LUKE, db), []);
 
-  // To an ordinary calendar, and to somebody's own plans, naming their owner.
+  // To an ordinary calendar, naming himself again: he is not in it, and only
+  // somebody who may hand out its link can ask (decision 58). And to
+  // somebody's own plans, naming their owner.
   await createCalendar(TABLE, TRIP, JAMES, "James", NEW, NOW, db);
   await createEvent(TABLE, TRIP, DINNER, JAMES, NEW_EVENT, NOW, db);
-  await forged(TRIP, JAMES);
+  await forged(TRIP, LUKE);
   const mine = ownPlansCalendarId(JAMES);
   await createCalendar(TABLE, mine, JAMES, "James", NEW, NOW, db);
   await createEvent(TABLE, mine, DINNER, JAMES, NEW_EVENT, NOW, db);
@@ -777,7 +775,7 @@ async function drinks() {
 }
 
 /** How many invites from `from` are being kept for `me`, as the friends route would say. */
-const kept = async (me, from) => (await keptInvites(TABLE, me, [from], db)).get(from) ?? 0;
+const kept = async (me, from) => (await keptInvites(TABLE, me, [from], db)).get(from)?.events ?? 0;
 
 test("somebody who is not a friend and was never asked to be one is not asked", async () => {
   await dinner();
@@ -1065,7 +1063,7 @@ test("the routes: which refusal it is, a kept invite listed nowhere, and its cou
 
     // Her invites are empty, saying yes to the calendar is the 404 it is for
     // one that does not exist, and the request says how many are kept.
-    assert.deepEqual((await call("GET /v1/me/invites", MAYA)).body, { invites: [] });
+    assert.deepEqual((await call("GET /v1/me/invites", MAYA)).body, { invites: [], calendars: [] });
     const early = await call("PUT /v1/me/invites/{calendarId}", MAYA, { calendarId: DINNER_CAL });
     const nowhere = await call("PUT /v1/me/invites/{calendarId}", MAYA, { calendarId: DRINKS_CAL });
     assert.equal(early.status, 404);

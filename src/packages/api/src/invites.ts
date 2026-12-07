@@ -93,7 +93,7 @@ interface Fail<S extends number> {
    * A word for the phone, where one status has more than one meaning and
    * whoever asked should be told which (inviteByHandle).
    */
-  readonly reason?: "friends_only" | "invite_cap" | "invite_rate";
+  readonly reason?: "friends_only" | "invite_cap" | "invite_rate" | "owners_only";
 }
 
 /**
@@ -593,6 +593,73 @@ async function admit(
  * condition is so a link replaced a moment ago is not brought back as an
  * item holding nothing but a number.
  */
+/**
+ * Leave a request for an owner to answer, for somebody who may not walk in.
+ * True when it is a new one.
+ *
+ * The one place a request is written, whether a link brought the person or
+ * somebody named them (acceptInvite): the owner is shown the same thing
+ * either way, and decides the same way.
+ *
+ * The first request stands, with the time it was first made, but never
+ * without the mark. Whatever left an older request here, an owner must not be
+ * shown somebody who was removed as though they were new.
+ */
+async function askAtTheDoor(
+  table: string,
+  calendarId: CalendarId,
+  actor: UserId,
+  displayName: string,
+  via: { readonly invitedBy: UserId; readonly inviteId?: string },
+  prior: MembershipItem | undefined,
+  now: Instant,
+  db: DynamoDBDocumentClient,
+): Promise<boolean> {
+  const pk = calendarPk(calendarId);
+  const request: JoinRequestItem = {
+    PK: pk,
+    SK: SK.joinRequest(actor),
+    entityType: "joinRequest",
+    ...GSI1_KEYS.joinRequest(actor, calendarId),
+    calendarId,
+    userId: actor,
+    displayName,
+    requestedAt: now,
+    ...(via.inviteId === undefined ? {} : { viaInviteToken: via.inviteId }),
+    invitedBy: via.invitedBy,
+    previouslyRemoved: prior?.wasRemoved === true,
+  };
+  try {
+    await db.send(
+      new PutCommand({
+        TableName: table,
+        Item: request,
+        ConditionExpression: "attribute_not_exists(SK)",
+      }),
+    );
+    return true;
+  } catch (cause) {
+    if (!isConditionFailure(cause)) throw cause;
+    if (request.previouslyRemoved) {
+      await db
+        .send(
+          new UpdateCommand({
+            TableName: table,
+            Key: { PK: pk, SK: SK.joinRequest(actor) },
+            UpdateExpression: "SET #mark = :yes",
+            ConditionExpression: "attribute_exists(SK)",
+            ExpressionAttributeNames: { "#mark": "previouslyRemoved" },
+            ExpressionAttributeValues: { ":yes": true },
+          }),
+        )
+        .catch((again: unknown) => {
+          if (!isConditionFailure(again)) throw again;
+        });
+    }
+    return false;
+  }
+}
+
 const countUse = (table: string, inviteId: string, db: DynamoDBDocumentClient): Promise<unknown> =>
   db
     .send(
@@ -653,49 +720,9 @@ export async function joinByInvite(
   const displayName = chosen === "" ? claimedName : chosen;
 
   if (joinNeedsApproval(calendar, prior)) {
-    const request: JoinRequestItem = {
-      PK: pk,
-      SK: SK.joinRequest(actor),
-      entityType: "joinRequest",
-      ...GSI1_KEYS.joinRequest(actor, calendarId),
-      calendarId,
-      userId: actor,
-      displayName,
-      requestedAt: now,
-      viaInviteToken: inviteId,
-      invitedBy: invite.createdBy,
-      previouslyRemoved: prior?.wasRemoved === true,
-    };
-    try {
-      await db.send(
-        new PutCommand({
-          TableName: table,
-          Item: request,
-          ConditionExpression: "attribute_not_exists(SK)",
-        }),
-      );
+    const via = { invitedBy: invite.createdBy, inviteId };
+    if (await askAtTheDoor(table, calendarId, actor, displayName, via, prior, now, db)) {
       await countUse(table, inviteId, db);
-    } catch (cause) {
-      if (!isConditionFailure(cause)) throw cause;
-      // The first request stands, but never without the mark. Whatever left
-      // an older request here, an owner must not be shown somebody who was
-      // removed as though they were new.
-      if (request.previouslyRemoved) {
-        await db
-          .send(
-            new UpdateCommand({
-              TableName: table,
-              Key: { PK: pk, SK: SK.joinRequest(actor) },
-              UpdateExpression: "SET #mark = :yes",
-              ConditionExpression: "attribute_exists(SK)",
-              ExpressionAttributeNames: { "#mark": "previouslyRemoved" },
-              ExpressionAttributeValues: { ":yes": true },
-            }),
-          )
-          .catch((again: unknown) => {
-            if (!isConditionFailure(again)) throw again;
-          });
-      }
     }
     return { ok: true, outcome: "requested" };
   }
@@ -721,16 +748,19 @@ export async function joinByInvite(
   return { ok: true, outcome: "joined", calendar, membership };
 }
 
-// --- asked by name, to a one-off event (decision 50) --------------------------
+// --- asked by name (decisions 50 and 58) --------------------------------------
 //
 // A one-off event is in none of anybody's calendars. Its maker picks people,
 // and each of them is kept an invite in their own partition: a record, not a
 // link, so there is nothing to forward and nobody but the person named can
 // use it. Saying yes is the same `admit` as every other way in.
 //
-// Only a one-off event's calendar takes these. Asking somebody by name to an
-// ordinary calendar is §7.1 B, which has a question this does not answer:
-// whether "every joiner is approved" still holds for a person an owner named.
+// An ordinary calendar takes them too (decision 58, §7.1 B), and there an
+// invite by name is worth exactly what the calendar's link is worth, to one
+// person: whoever may hand out the link may ask, and saying yes brings the
+// person to the same door, where "every joiner is approved" holds for
+// somebody an owner named as it does for anybody else (§7.1). Nobody is ever
+// asked to a person's own plans.
 
 /** Who was asked, as the person asking is told. */
 export interface Invited {
@@ -897,11 +927,20 @@ export async function inviteByHandle(
 ): Promise<InviteByNameResult> {
   const access = await accessTo(table, calendarId, actor, db);
   if (!access.ok) return { ok: false, status: 404, detail: access.detail };
-  if (!isOneOffCalendarId(calendarId)) {
+  // After the membership check, so this is only ever said to the person
+  // whose plans they are.
+  if (isOwnPlansCalendarId(calendarId)) {
+    return { ok: false, status: 409, detail: "nobody can be invited to your own plans" };
+  }
+  // Anybody in a one-off event may ask (decision 53). To an ordinary
+  // calendar, whoever may hand out its link, and nobody else (`inviter`).
+  const oneOff = isOneOffCalendarId(calendarId);
+  if (!oneOff && !canInvite(access.calendar, access.membership)) {
     return {
       ok: false,
-      status: 409,
-      detail: "people are asked by name to a one-off event only; a calendar is joined by its link",
+      status: 403,
+      reason: "owners_only",
+      detail: "only an owner may invite people to this calendar",
     };
   }
   const handle = typeof rawHandle === "string" ? normaliseHandle(rawHandle) : "";
@@ -974,7 +1013,9 @@ export async function inviteByHandle(
       : await read<MembershipItem>(table, calendarPk(calendarId), SK.member(waiting.invitedBy), db);
   const lapsed =
     waiting !== undefined &&
-    (!isActiveMember(by) || (theirs?.wasRemoved === true && !isOwner(by)));
+    (!isActiveMember(by) ||
+      (theirs?.wasRemoved === true && !isOwner(by)) ||
+      (!oneOff && !canInvite(access.calendar, by)));
   // Nor does one stand that has not reached them, when this one would: a
   // friend is asking, and what waits was made by somebody they have not said
   // yes to. Somebody who is not a friend replaces nothing this way.
@@ -1039,31 +1080,48 @@ async function standing(
   /** Whose invite it is: whoever's partition it was read from. */
   invitee: UserId,
   db: DynamoDBDocumentClient,
-): Promise<{ readonly calendar: CalendarItem; readonly asker: MembershipItem; readonly event: EventItem } | null> {
-  if (!isOneOffCalendarId(invite.calendarId)) return null;
+): Promise<{
+  readonly calendar: CalendarItem;
+  readonly asker: MembershipItem;
+  /** The invitee's own record in the calendar, if they were ever in it. */
+  readonly prior: MembershipItem | undefined;
+  /** The event of a one-off. Null for an ordinary calendar. */
+  readonly event: EventItem | null;
+} | null> {
+  if (isOwnPlansCalendarId(invite.calendarId)) return null;
+  const oneOff = isOneOffCalendarId(invite.calendarId);
   const pk = calendarPk(invite.calendarId);
-  const [calendar, asker, asked, events] = await Promise.all([
+  const [calendar, asker, prior, events] = await Promise.all([
     read<CalendarItem>(table, pk, SK.meta(), db),
     read<MembershipItem>(table, pk, SK.member(invite.invitedBy), db),
     read<MembershipItem>(table, pk, SK.member(invitee), db),
-    db.send(
-      new QueryCommand({
-        TableName: table,
-        KeyConditionExpression: "PK = :pk AND begins_with(SK, :prefix)",
-        ExpressionAttributeValues: { ":pk": pk, ":prefix": SK_PREFIX.event },
-        ConsistentRead: true,
-        // The app puts one event in such a calendar. A few, so that one its
-        // maker cancelled and replaced does not hide the one that stands.
-        Limit: 10,
-      }),
-    ),
+    oneOff
+      ? db.send(
+          new QueryCommand({
+            TableName: table,
+            KeyConditionExpression: "PK = :pk AND begins_with(SK, :prefix)",
+            ExpressionAttributeValues: { ":pk": pk, ":prefix": SK_PREFIX.event },
+            ConsistentRead: true,
+            // The app puts one event in such a calendar. A few, so that one its
+            // maker cancelled and replaced does not hide the one that stands.
+            Limit: 10,
+          }),
+        )
+      : undefined,
   ]);
   if (calendar === undefined || calendar.status !== "active") return null;
   if (asker === undefined || !isActiveMember(asker)) return null;
-  if (asked?.wasRemoved === true && !isOwner(asker)) return null;
+  if (prior?.wasRemoved === true && !isOwner(asker)) return null;
+  if (events === undefined) {
+    // An ordinary calendar (decision 58): the invite is worth something
+    // while whoever made it may still hand out the calendar's link. So an
+    // owner switching off "members may invite" withdraws every member's
+    // invite at once, as replacing the link withdraws every copy of it.
+    return canInvite(calendar, asker) ? { calendar, asker, prior, event: null } : null;
+  }
   const event = ((events.Items ?? []) as EventItem[]).find((e) => e.status === "active");
   if (event === undefined) return null;
-  return { calendar, asker, event };
+  return { calendar, asker, prior, event };
 }
 
 /**
@@ -1189,18 +1247,31 @@ export async function keptInvites(
   me: UserId,
   from: readonly UserId[],
   db: DynamoDBDocumentClient = client(),
-): Promise<Map<UserId, number>> {
-  const counts = new Map<UserId, number>();
+): Promise<Map<UserId, KeptCount>> {
+  const counts = new Map<UserId, KeptCount>();
   if (from.length === 0) return counts;
   const asked = new Set(from);
   const reaches = reaching(table, me, db);
   for (const invite of await invitesFor(table, me, db)) {
     if (!asked.has(invite.invitedBy)) continue;
     if (await reaches(invite.invitedBy)) continue;
-    if ((await standing(table, invite, me, db)) === null) continue;
-    counts.set(invite.invitedBy, (counts.get(invite.invitedBy) ?? 0) + 1);
+    const found = await standing(table, invite, me, db);
+    if (found === null) continue;
+    const so = counts.get(invite.invitedBy) ?? { events: 0, calendars: 0 };
+    counts.set(
+      invite.invitedBy,
+      found.event === null
+        ? { ...so, calendars: so.calendars + 1 }
+        : { ...so, events: so.events + 1 },
+    );
   }
   return counts;
+}
+
+/** How many of each kind one person's kept invites are to. */
+export interface KeptCount {
+  readonly events: number;
+  readonly calendars: number;
 }
 
 /**
@@ -1234,9 +1305,11 @@ export async function waitingInvites(
   const reaches = reaching(table, actor, db);
   const out: WaitingInvite[] = [];
   for (const invite of await invitesFor(table, actor, db)) {
+    // An ordinary calendar's are listed on their own (waitingCalendarInvites).
+    if (!isOneOffCalendarId(invite.calendarId)) continue;
     if (!(await reaches(invite.invitedBy))) continue;
     const found = await standing(table, invite, actor, db);
-    if (found === null) continue;
+    if (found === null || found.event === null) continue;
     const { asker, event } = found;
     out.push({
       calendarId: invite.calendarId,
@@ -1251,6 +1324,68 @@ export async function waitingInvites(
   return out.sort((a, b) => (a.time.startUtc < b.time.startUtc ? -1 : 1));
 }
 
+/**
+ * What somebody asked by name to an ordinary calendar is told before they
+ * answer (decision 58).
+ *
+ * Exactly what the calendar's link would tell them (InvitePreview): its name
+ * and dates, how many people and events, who asked, and whether saying yes
+ * lets them in or leaves them waiting for an owner. No member list and no
+ * event. The calendar's id as well, which a link's preview holds back: it is
+ * what they answer with, and it opens nothing to somebody who is not in.
+ */
+export interface WaitingCalendarInvite {
+  readonly calendarId: CalendarId;
+  readonly name: string;
+  readonly mode: CalendarItem["mode"];
+  readonly startDate?: string;
+  readonly endDate?: string;
+  readonly memberCount: number;
+  readonly eventCount: number;
+  /** Empty when they have never given a name. */
+  readonly invitedByName: string;
+  readonly invitedAt: Instant;
+  readonly requiresApproval: boolean;
+}
+
+/**
+ * The caller's own invites to ordinary calendars that have reached them and
+ * can still be used, newest first. Kept apart from the one-off events so
+ * that a phone from before decision 58 is sent nothing it does not expect.
+ */
+export async function waitingCalendarInvites(
+  table: string,
+  actor: UserId,
+  db: DynamoDBDocumentClient = client(),
+): Promise<WaitingCalendarInvite[]> {
+  const reaches = reaching(table, actor, db);
+  const out: WaitingCalendarInvite[] = [];
+  for (const invite of await invitesFor(table, actor, db)) {
+    if (isOneOffCalendarId(invite.calendarId)) continue;
+    if (!(await reaches(invite.invitedBy))) continue;
+    const found = await standing(table, invite, actor, db);
+    if (found === null || found.event !== null) continue;
+    const { calendar, asker, prior } = found;
+    const [memberCount, eventCount] = await Promise.all([
+      countActive(table, invite.calendarId, SK_PREFIX.member, db),
+      countActive(table, invite.calendarId, SK_PREFIX.event, db),
+    ]);
+    out.push({
+      calendarId: invite.calendarId,
+      name: calendar.name,
+      mode: calendar.mode,
+      ...(calendar.startDate === undefined ? {} : { startDate: calendar.startDate }),
+      ...(calendar.endDate === undefined ? {} : { endDate: calendar.endDate }),
+      memberCount,
+      eventCount,
+      invitedByName: asker.displayName,
+      invitedAt: invite.invitedAt,
+      requiresApproval: joinNeedsApproval(calendar, prior),
+    });
+  }
+  return out.sort((a, b) => (a.invitedAt > b.invitedAt ? -1 : 1));
+}
+
 export type AcceptResult =
   | {
       readonly ok: true;
@@ -1258,6 +1393,8 @@ export type AcceptResult =
       readonly calendar: CalendarItem;
       readonly membership: MembershipItem;
     }
+  /** An ordinary calendar that approves who joins: asked, and waiting. */
+  | { readonly ok: true; readonly outcome: "requested" }
   | Fail<404>;
 
 /**
@@ -1278,6 +1415,15 @@ export type AcceptResult =
  * The membership first and the invite's removal second, as for a request:
  * stopping between the two leaves an invite beside a member, and saying yes
  * again finds them in and tidies it.
+ *
+ * AN ORDINARY CALENDAR (decision 58) is the other case, and there approval IS
+ * asked, exactly as a link asks it: an invite by name is the link addressed
+ * to one person, and "every joiner is approved, even the owner's own
+ * invitees" (§7.1) is what lets an owner allow members to invite at all. So
+ * saying yes either lets the person in or leaves a request for an owner,
+ * through the same two functions a link uses, and the invite is used up
+ * either way. Saying yes again while the request waits is told "requested"
+ * again, so that a lost answer does not read as the invite having gone.
  */
 export async function acceptInvite(
   table: string,
@@ -1287,7 +1433,7 @@ export async function acceptInvite(
   now: Instant,
   db: DynamoDBDocumentClient = client(),
 ): Promise<AcceptResult> {
-  if (!isOneOffCalendarId(calendarId)) return GONE;
+  if (isOwnPlansCalendarId(calendarId)) return GONE;
   const pk = calendarPk(calendarId);
   const key = { PK: userPk(actor), SK: SK.pendingInviteForUser(calendarId) };
 
@@ -1304,7 +1450,13 @@ export async function acceptInvite(
     if (invite !== undefined) await tidy();
     return { ok: true, outcome: "already", calendar, membership: prior };
   }
-  if (invite === undefined) return GONE;
+  if (invite === undefined) {
+    // Their own request, left by an earlier yes. Nothing about anybody else.
+    const waiting = isOneOffCalendarId(calendarId)
+      ? undefined
+      : await read<JoinRequestItem>(table, pk, SK.joinRequest(actor), db);
+    return waiting === undefined ? GONE : { ok: true, outcome: "requested" };
+  }
   // One being kept until they answer a friend request cannot be used either.
   // They are not shown it, so a yes to it could only come from a calendar id
   // learned some other way, and the answer is the one for no invite at all.
@@ -1313,16 +1465,30 @@ export async function acceptInvite(
   if (found === null) return GONE;
 
   const chosen = typeof profile?.displayName === "string" ? profile.displayName.trim() : "";
+  const displayName = chosen === "" ? claimedName : chosen;
+  const ordinary = found.event === null;
+  if (ordinary && joinNeedsApproval(found.calendar, prior)) {
+    await askAtTheDoor(table, calendarId, actor, displayName, { invitedBy: invite.invitedBy }, prior, now, db);
+    await tidy();
+    return { ok: true, outcome: "requested" };
+  }
   const membership = await admit(
     table,
     calendarId,
     actor,
-    chosen === "" ? claimedName : chosen,
+    displayName,
     { invitedBy: invite.invitedBy },
     now,
     db,
   );
   if (membership === null) return GONE;
+  // As for a link: somebody who asked while approval was on, and walks in
+  // now it is off, is no longer waiting (joinByInvite says why).
+  if (ordinary) {
+    await db.send(
+      new DeleteCommand({ TableName: table, Key: { PK: pk, SK: SK.joinRequest(actor) } }),
+    );
+  }
   await tidy();
   return { ok: true, outcome: "joined", calendar: found.calendar, membership };
 }

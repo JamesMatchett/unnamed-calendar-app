@@ -44,6 +44,7 @@ import {
   keptInvites,
   previewInvite,
   replaceInviteLink,
+  waitingCalendarInvites,
   waitingInvites,
 } from "./invites.js";
 import { removeMember } from "./members.js";
@@ -87,6 +88,7 @@ export {
   keptInvites,
   previewInvite,
   replaceInviteLink,
+  waitingCalendarInvites,
   waitingInvites,
 } from "./invites.js";
 export { removeMember } from "./members.js";
@@ -599,7 +601,13 @@ export async function route(
     case "GET /v1/me/invites": {
       const who = caller(event);
       if (!who.ok) return who.result;
-      return json(200, { invites: await waitingInvites(env("CALDER_TABLE"), who.userId) });
+      // One-off events under the name a phone from before decision 58 reads,
+      // and ordinary calendars beside them, where it does not look.
+      const [invites, calendars] = await Promise.all([
+        waitingInvites(env("CALDER_TABLE"), who.userId),
+        waitingCalendarInvites(env("CALDER_TABLE"), who.userId),
+      ]);
+      return json(200, { invites, calendars });
     }
 
     // Say yes to one, or no.
@@ -623,6 +631,7 @@ export async function route(
         iso,
       );
       if (!result.ok) return json(404, { error: "not_found" });
+      if (result.outcome === "requested") return json(200, { outcome: "requested" });
       return json(200, {
         outcome: result.outcome,
         calendar: result.calendar,
@@ -652,9 +661,10 @@ export async function route(
       const who = caller(event);
       if (!who.ok) return who.result;
       const lists = await listFriends(env("CALDER_TABLE"), who.userId);
-      // Beside each request, how many events its sender has asked the caller
-      // to. Those invites are kept until the caller says yes (decision 57),
-      // and this number is all that is said of them before then.
+      // Beside each request, how many events and calendars its sender has
+      // asked the caller to. Those invites are kept until the caller says yes
+      // (decision 57), and these numbers are all that is said of them before
+      // then.
       const kept = await keptInvites(
         env("CALDER_TABLE"),
         who.userId,
@@ -664,7 +674,8 @@ export async function route(
         ...lists,
         waiting: lists.waiting.map((person) => ({
           ...person,
-          invitedToEvents: kept.get(person.userId) ?? 0,
+          invitedToEvents: kept.get(person.userId)?.events ?? 0,
+          invitedToCalendars: kept.get(person.userId)?.calendars ?? 0,
         })),
       });
     }
