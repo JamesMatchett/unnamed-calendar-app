@@ -283,18 +283,29 @@ This is the one large piece of code between here and a useful test.
     - [x] 4. The rule (decision 57, 7 December), as you changed it that day. A
           friend, or somebody with the setting on, is asked and shown the invite.
           Somebody you have asked to be friends is asked too, and the invite is kept:
-          they see only "Invited you to 2 events" beside your request, and the invites
-          themselves once they accept. Anybody else is refused, and the phone says
-          "&sam only takes invites from friends." Two limits: five invites kept for
-          one person behind one request, and twenty asks of people who are not friends
-          in an hour (twenty is my guess, one constant on the server). The switch has
-          lost its "soon". "x events and y calendars": only events are counted,
-          because nobody can be asked to a calendar by name through the server yet.
-          **Not seen on a device.** **Do not merge this before a build with 2 is on
-          the phones**: an older build cannot send a friend request, so every invite
-          it sends is refused, with the wrong reason ("They were removed from this
-          event"). And invites already waiting stop being shown until the two people
-          are friends on the server; they are kept, not deleted.
+          they see only "Invited you to 2 events and 1 calendar" beside your request,
+          and the invites themselves once they accept. Anybody else is refused, and the
+          phone says "&sam only takes invites from friends." Two limits: five things
+          asked of one person while you are not friends, and twenty asks of people who
+          are not friends in an hour (you confirmed twenty). Three independent
+          reviews; the second and third are why each asker now has an invite of their
+          own and why the five is a tally of what the asker did, not a count of what
+          is waiting (Architecture §7.3 says what each found). **Yours to overrule:**
+          the five does not come back when an event is called off or left, only when
+          the two become friends. **Not seen on a device.** **Do not merge this before
+          a build with 2 is on the phones**: an older build cannot send a friend
+          request, so every invite it sends is refused, with the wrong reason ("They
+          were removed from this event"). And invites already waiting stop being shown
+          until the two people are friends on the server; they are kept, not deleted.
+    - [x] 5. Asking a named person to a calendar (decision 58, 7 December, in the same
+          pull request as 4). "Invite" beside a name used to write a row on one phone
+          and reach nobody. Now it is the calendar's link addressed to one person:
+          only whoever may share the link may ask, and saying yes goes through the
+          calendar's approval, so where an owner approves the button is "Ask to join".
+          **Yours to overrule:** approval still applies to somebody asked by name
+          (§7.1's "no exceptions"). **Not seen on a device.** Found on the way, not
+          fixed: a setting changed before a new calendar has synced is never sent, so
+          the server keeps approval on whatever the phone shows.
   - [ ] **The person who asked never hears a no**, cannot withdraw one person's invite
         without removing the event, and a guest has no way to leave on the phone.
   - [ ] **Builds 1 to 5 draw a one-off calendar in the Calendars list**, as an ordinary
@@ -717,7 +728,7 @@ November 2026 (first item of T0).
 | Backend architecture | Settled — Architecture.md v0.2, 44 logged decisions |
 | Data model | Settled to the key-schema level; item attributes specified in §4.3 |
 | Sync and offline | **Built.** Change log, delta endpoint, mutation queue, client push/pull (§5) |
-| Invites, membership, roles | The invite link, joining and approval are on the API (§7.1 "As built", decision 49), with leaving and removal. A named person can be asked to a one-off event by handle (decision 50) if they are a friend of whoever asks, have been asked to be one, or let anyone invite them (decision 57, on dev once its pull request merges). Inviting a named person to a calendar and changing roles are still local |
+| Invites, membership, roles | The invite link, joining and approval are on the API (§7.1 "As built", decision 49), with leaving and removal. A named person can be asked to a one-off event by handle (decision 50) if they are a friend of whoever asks, have been asked to be one, or let anyone invite them (decision 57), and so can a named person to a calendar, through the calendar's approval (decision 58); both on dev once their pull request merges. Changing roles is still local |
 | Event lifecycle and approvals | Designed (§8); create, edit, cancel, delete and RSVP are on the API, suggestions are still local |
 | App IA and key flows | Settled (§3.5) |
 | Festivals, promoters, SEO | Designed but **deferred past v1** (§6.4–6.6) |
