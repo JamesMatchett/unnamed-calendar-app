@@ -5,6 +5,7 @@ import {
   ActivityButton,
   PeopleButton,
   ProfileButton,
+  SearchButton,
   SyncButton,
 } from "@/components/HeaderButtons";
 import { useTheme } from "@/theme";
@@ -19,6 +20,16 @@ import { useTheme } from "@/theme";
  */
 export default function TabsLayout() {
   const t = useTheme();
+
+  // Per tab rather than once for both, because the search icon is the one
+  // thing up here that means something different on each (decision 59).
+  const headerRight = (scope: "agenda" | "calendars") => () => (
+    <View style={{ flexDirection: "row", alignItems: "center" }}>
+      <SyncButton />
+      <SearchButton scope={scope} />
+      <ActivityButton />
+    </View>
+  );
 
   return (
     <Tabs
@@ -39,18 +50,13 @@ export default function TabsLayout() {
             <PeopleButton />
           </View>
         ),
-        headerRight: () => (
-          <View style={{ flexDirection: "row", alignItems: "center" }}>
-            <SyncButton />
-            <ActivityButton />
-          </View>
-        ),
       }}
     >
       <Tabs.Screen
         name="index"
         options={{
           title: "Agenda",
+          headerRight: headerRight("agenda"),
           tabBarIcon: ({ color }) => <Text style={{ color, fontSize: 18 }}>◷</Text>,
         }}
       />
@@ -58,6 +64,7 @@ export default function TabsLayout() {
         name="calendars"
         options={{
           title: "Calendars",
+          headerRight: headerRight("calendars"),
           tabBarIcon: ({ color }) => <Text style={{ color, fontSize: 18 }}>▦</Text>,
         }}
       />
