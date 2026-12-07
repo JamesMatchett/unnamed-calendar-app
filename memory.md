@@ -287,12 +287,16 @@ This is the one large piece of code between here and a useful test.
           and the invites themselves once they accept. Anybody else is refused, and the
           phone says "&sam only takes invites from friends." Two limits: five things
           asked of one person while you are not friends, and twenty asks of people who
-          are not friends in an hour (you confirmed twenty). Three independent
+          are not friends in an hour (you confirmed twenty). Four independent
           reviews; the second and third are why each asker now has an invite of their
           own and why the five is a tally of what the asker did, not a count of what
-          is waiting (Architecture §7.3 says what each found). **Yours to overrule:**
-          the five does not come back when an event is called off or left, only when
-          the two become friends. **Not seen on a device.** **Do not merge this before
+          is waiting, and the fourth is why the number on a request counts that tally
+          and why a no removes only what you were shown (Architecture §7.3 says what
+          each found). **Yours to overrule:** the five does not come back when an
+          event is called off or left, only when the two become friends; invites you
+          were shown as a friend come back, uncounted, if you become friends again;
+          and saying no to an event does not stop somebody whose request you accept
+          later from showing it to you again. **Not seen on a device.** **Do not merge this before
           a build with 2 is on the phones**: an older build cannot send a friend
           request, so every invite it sends is refused, with the wrong reason ("They
           were removed from this event"). And invites already waiting stop being shown
@@ -305,7 +309,9 @@ This is the one large piece of code between here and a useful test.
           **Yours to overrule:** approval still applies to somebody asked by name
           (§7.1's "no exceptions"). **Not seen on a device.** Found on the way, not
           fixed: a setting changed before a new calendar has synced is never sent, so
-          the server keeps approval on whatever the phone shows.
+          the server keeps approval on whatever the phone shows; and the server takes
+          any text as a calendar's id where the calendar is made (it is checked now
+          where somebody is asked to one, which is where it could do harm).
   - [ ] **The person who asked never hears a no**, cannot withdraw one person's invite
         without removing the event, and a guest has no way to leave on the phone.
   - [ ] **Builds 1 to 5 draw a one-off calendar in the Calendars list**, as an ordinary
