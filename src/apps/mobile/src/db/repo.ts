@@ -2254,7 +2254,7 @@ export const serverInviteCalendar = (inviteId: string): string | null =>
 /**
  * Keep exactly the invites the server says are waiting.
  *
- * They go in the table the People screen already draws "Waiting for you"
+ * They go in the table the People screen already draws "Event invites"
  * from, so an invite from the server appears there, and counts towards the
  * badge, with nothing new to draw. Told apart by their id, which names the
  * calendar. Replaced whole each time: one that was withdrawn, or answered on
