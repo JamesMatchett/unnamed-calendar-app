@@ -560,6 +560,8 @@ One table, `uca-main`, on-demand, PITR on, Streams on (`NEW_AND_OLD_IMAGES`), on
 | Pending invite (known user) | `USER#{uid}` | `PENDINV#{cid}` | — | — |
 | Pending invite (not yet signed up) | `PENDING#{sha256(email)}` | `INV#{cid}` | — | — |
 | Join request | `CAL#{cid}` | `JOINREQ#{uid}` | `USER#{uid}` | `JOINREQ#{cid}` |
+| Friend, one side (§7.3) | `USER#{uid}` | `FRIEND#{otherUid}` | — | — |
+| Friend request waiting | `USER#{uid}` | `FRIENDREQ#{fromUid}` | — | — |
 | Festival | `FEST#{fid}` | `META` | — | — |
 | Festival session | `FEST#{fid}` | `SESS#{sid}` | — | — |
 
@@ -733,6 +735,9 @@ Two notes on `lastUpdatedBy` and `allowSuggestions`:
 | 16 | Join requests awaiting my approval | `Query PK=CAL#{cid}, SK begins_with JOINREQ#` |
 | 17 | All recurring series in a calendar | `Query GSI1 PK=CAL#{cid}, SK begins_with SERIES#` |
 | 18 | One-off events I have been asked to | `Query PK=USER#{uid}, SK begins_with PENDINV#`, then for each one the calendar's `META`, the asker's `MEMBER#` and the calendar's first events, to drop any that no longer stands (§7.1, decision 50) |
+| 19 | My friends, and the requests I have sent | `Query PK=USER#{uid}, SK begins_with FRIEND#`, then pattern 21 for each, and a `GetItem` of the profile of those who are friends (§7.3, decision 54). The prefix ends in `#`, so it does not also read pattern 20 |
+| 20 | Friend requests waiting for me | `Query PK=USER#{uid}, SK begins_with FRIENDREQ#`, leaving out the ignored |
+| 21 | Are these two people friends? | `GetItem` of each one's `FRIEND#` item for the other. Both must be there |
 
 Pattern 11 was wrong until it was executed, and is worth keeping as a warning. It read
 `SK > CHG#{N:012d}`, which is a lexicographic bound with no upper limit — and `CHG#` sorts
@@ -1491,10 +1496,11 @@ first version on my advice, not yet confirmed by the owner.
 
 *Left out of this slice, on purpose:*
 
-- **Anybody with a handle can be asked, by anybody.** Friendship is not on the server, so
-  it cannot be required. What a stranger gains is an invite in somebody's People list
-  carrying a title, a time, a place and the asker's name: no membership, nothing read.
-  This is the first thing to narrow once §7.3 is on the server.
+- **Anybody with a handle can be asked, by anybody.** What a stranger gains is an invite
+  in somebody's People list carrying a title, a time, a place and the asker's name: no
+  membership, nothing read. Friendship reached the server with decision 54 (§7.3), so
+  this can now be narrowed, and the rule the owner chose is written there. It is not
+  yet applied.
 - **The asker never hears a no.** Declining deletes the invite and writes nothing the
   asker's phone is sent. They see "Not answered yet" until the event passes.
 - **One person's invite cannot be withdrawn**, short of removing the event.
@@ -1574,6 +1580,137 @@ data where it could drift.
 
 The ranking signal is the derived-connections query of §7.2, which is why that work is not
 wasted.
+
+**As built on the server, December 2026 (decision 54).** `src/packages/api/src/friends.ts`.
+Asking, answering and removing are on the server. Search, suggestions and the `grants`
+attribute are not: the phone still keeps its own lists, and moves to these routes in the
+next change. Nothing reads a friendship yet.
+
+*Why now.* A one-off event lets anybody with a handle be asked by anybody (decision 50),
+because the server could not tell a friend from a stranger. The owner was asked on
+6 December 2026 who should be able to invite whom and chose: accepted friends can invite
+each other, and anybody else can invite a person only if that person has switched on "Let
+anyone invite me" in their account, which is off unless they turn it on. That rule needs
+friendship where the server can read it. This change is the friendship; the setting and
+the rule follow, each on its own.
+
+*What is kept.* The shape above, less `grants`, which has nothing to govern until §7.4,
+and less `status`, for the reason in the next paragraph.
+
+```
+PK = USER#{me}    SK = FRIEND#{them}       my own yes to them: since, and the handle and
+                                           name they had when I gave it
+PK = USER#{them}  SK = FRIENDREQ#{me}      the asker's handle and name, requestedAt, ignoredAt?
+```
+
+*Two people are friends while each holds a `FRIEND#` item naming the other.* One alone
+is a request not yet answered. `areFriends` reads both.
+
+*A side is written by its owner and by nobody else.* Asking writes mine; accepting
+writes mine. The other person can delete my side, which is how removing me works, and
+can do nothing else to it. So nobody is made a friend by what the other person does:
+there is no write of theirs that could. This is why the item has no `status`. The first
+version had one, `pending` turned to `accepted` by the other person's accepting, which
+is two writes to two items with no transaction to join them. A review before the change
+was put up found that every way of stopping or crossing between those two writes left
+one side saying something the other did not: a side that said accepted on its own and
+went on reading the other person's profile, and a yes that survived the same person's
+removal. With presence in place of status there is no second item to keep in step.
+
+The `FRIENDREQ#` item proves nothing. It is what the person asked is shown, and where
+an ignored request is remembered.
+
+| Route | What |
+|---|---|
+| `PUT /v1/me/friend-requests/{handle}` | Asks whoever holds the handle. Answers with their user id, handle and name, and `requested` or `friends`. 404 for a handle nobody holds, 409 for your own, 409 if you have no handle yourself |
+| `GET /v1/me/friends` | Three lists: `friends`, `sent` (people I have said yes to who have not) and `waiting` |
+| `PUT /v1/me/friends/{userId}` | Accepts the request that person sent. One bare 404 if there is none, whoever is named |
+| `DELETE /v1/me/friends/{userId}` | Ends whatever there is: a friendship, my request, or theirs. Always the same answer |
+
+*Asking somebody who has already asked you is a yes.* Two people who each added the
+other have both agreed, so they are friends at once. This is also what makes sense of
+requests that until now existed on one phone each: when both are sent, the second to
+arrive completes the first.
+
+*Accepting is by user id, asking is by handle.* A handle can change hands between a list
+being drawn and a button being pressed (§3.2: a changed handle is released at once), and
+a yes must go to the person who asked.
+
+*What a stranger learns, and does not.*
+
+- Asking answers with an id and a name, which is what a handle already gave to anybody
+  signed in (`holderOf`, and the invite of decision 50). Nothing else.
+- It answers the same whether the request is new, was already waiting, or was ignored.
+- **An ignored request is never shown as refused.** The owner chose this: it stays
+  "sent" on the asker's side for good. Ignoring marks the `FRIENDREQ#` item and keeps
+  it, so asking again writes nothing, and cancelling does not remove an ignored one, so
+  cancelling and asking afresh does not get round it. The person who ignored can still
+  add the asker themselves later, which accepts.
+- **Only a friend's profile is read.** The list checks each side of mine against the
+  other person's before reading anything of theirs. With theirs there, they are shown
+  as they are today. Without it they are shown as the handle and name written on my
+  side when I asked or accepted, so nobody follows a person to a new handle by leaving
+  a request standing, or by still holding a side after being removed.
+- Removing answers the same for a friend, a stranger and an id that is nobody's.
+- Being removed is not hidden: the person leaves your list of friends. Hiding it would
+  mean showing a friendship that no rule would honour.
+- None of it is in a calendar's partition, so none of it reaches a change feed.
+
+*No transactions*, as for invites. Each call is ordered so that stopping after any of
+its writes leaves two people who are friends only if both said so:
+
+- **Asking** writes my side, then looks for theirs. If it is there we are friends and
+  any requests between us are cleared; if not, a request is left in their list. Two
+  people asking in the same moment each write and then read, consistently, so at least
+  one of them sees both sides.
+- **Accepting** looks for their side, writes mine, and looks for theirs again. The
+  second look is for a cancel that crossed the call: if theirs has gone, the side this
+  call wrote is taken back, or it would stand for somebody who had withdrawn.
+- **Removing** deletes my own side first, and whether there was one decides the rest.
+  If I held one, this ends a friendship or my own request: their side goes too, and
+  the requests between us are withdrawn. If I held none, the most it can be is their
+  request to me: their side is left alone and their request in my list is marked
+  ignored. My own side first, because the other order would leave mine standing with
+  theirs gone, and their asking again would find it and make us friends without my
+  saying so.
+
+Three things follow from those orders and are meant:
+
+- **A removal that stops after its first delete leaves the other person's side
+  standing**, as a request the remover is not shown. Sent again, the removal finds no
+  side of the remover's and is read as ignoring them. Either way they are not friends
+  and the person removed cannot change that alone.
+- **Whoever removed can come back by asking**, if the other person's side is still
+  there: that person never withdrew. A removal that finished leaves no side, and coming
+  back is then an ordinary request.
+- **One person's own calls are not put in order.** If my accept and my removal of the
+  same person are both in flight, whichever writes last stands. The phone sends its
+  queue one write at a time, so this takes two devices or a call that outlived its
+  timeout, and what stands is still something I sent.
+
+*Left out of this slice, on purpose:*
+
+- **The phone does not use any of it yet.** People, search and "Your code" still read
+  and write the phone's own tables.
+- **Nothing limits who may be asked to a one-off event yet.** `inviteByHandle` is
+  unchanged.
+- **No blocking.** Ignoring stops one account asking twice. It does not stop a second
+  account, and a person removed may ask again (once, if ignored).
+- **No limit on how many requests one account may have waiting**, beyond the API's
+  throttle. A request puts the asker's handle and chosen name in front of a stranger,
+  which is the same thing an invite does today.
+- **Nobody is notified.** A request shows when the phone next fetches the list.
+- **No lookup that does not ask.** Finding out who a handle is means sending the
+  request. A separate lookup would be one more route answering questions about
+  strangers, and the phone can do without it.
+- **An ignore that crosses the asker's own cancel is lost.** The request is gone by the
+  time the mark would be written, so if they ask again it is shown again, and can be
+  ignored again. Marking a request that is not there would let anybody pre-emptively
+  hide a stranger's first request, which is a block list by another name and is not
+  built.
+- **Any rule that depends on friendship must ask `areFriends`**, not read one side.
+- **A user id is a ULID, so it gives away roughly when an account was made.** This was
+  already true of the invite route and of every member list.
 
 ### 7.4 Personal availability and visibility (v2)
 
@@ -2044,6 +2181,7 @@ assumption, and an amendment from a mistake.
 | 50 | A one-off event is kept in a calendar of its own that is never shown as one, told by its id (`ONE` + ULID) and by nothing stored. It has no link and cannot be given one. People are asked to it by `&handle`, as a `PENDINV#` item under their own user, which counts only while the calendar is active, the asker still owns it and it holds an event that is not cancelled. Accepting ends in the same one function as every other way in. Friendship is not on the server yet, so anybody with a handle can be asked | §4.4, §7.1 |
 | 51 | "Are you going?" is asked on every event except in a person's own plans, and on a one-off event nobody has accepted yet. A calendar made to share asks even while its maker is the only member, where it used to hide the question from any calendar of one: new calendars looked broken beside the example ones, which arrive with members. Who else is going still waits for somebody else. **A trial** (owner, 6 December 2026), which may be reversed; the rule is `asksAttendance` in `@calder/core`, so reversing it is one line | §5.5 |
 | 52 | A one-off event is DRAWN in each guest's own plans and still KEPT in its own hidden calendar (decision 50). An invite not yet answered is drawn there as well, and answering it Going or Maybe is what accepts it. The owner asked for it to "live in each person's 'my own plans' calendar"; a copy per person would have to be kept in step, and sharing an own-plans calendar would let guests read each other's diaries (decision 48), so each phone lists the one shared event among its owner's plans and nothing is copied. An invited person is in only once they answer. Later slices, agreed in outline and not built: any guest may invite, and the event may be moved to a shared calendar, where guests who are not members keep it in their own plans. | §7.1 |
+| 54 | Friendship is kept on the server, one `FRIEND#` item per side in each person's own partition, written only by that person, and two people are friends only while each holds one naming the other. There is no status for the other person to turn over, because that needed two writes with no transaction between them. A request is asked by `&handle` and accepted by user id; asking somebody who has already asked you accepts. An ignored request is never shown as refused and cannot be asked again, and only a friend's profile is read: anybody else is shown as the handle and name they had when the side was written. The owner chose (6 December 2026) that friends may invite each other to a one-off event and anybody else only if the person asked has switched on "Let anyone invite me"; that rule and the setting are separate changes, and until they land decision 50's "anybody with a handle" still holds. (53 is taken by the change that lets any guest of a one-off event invite, which was open when this was written) | §7.3, §4.2, §4.4 |
 
 ---
 
