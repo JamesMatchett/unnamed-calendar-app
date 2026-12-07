@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Modal, Pressable, ScrollView, Text, View } from "react-native";
 
 import { PersonRowItem } from "@/components/PersonRowItem";
+import { AboveKeyboard, keyboardScroll } from "@/components/form";
 import { SearchBar } from "@/components/SearchBar";
 import { Card, Muted } from "@/components/ui";
 import {
@@ -88,6 +89,7 @@ export function InvitePeopleDialog({
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
+      <AboveKeyboard>
       <Pressable
         onPress={onClose}
         style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.35)" }}
@@ -99,6 +101,9 @@ export function InvitePeopleDialog({
           borderTopRightRadius: radius.lg,
           paddingBottom: space.xxl,
           maxHeight: "85%",
+          // With the keyboard up there is less room than that, and the list
+          // gives way rather than the sheet running off the top.
+          flexShrink: 1,
         }}
       >
         <View
@@ -125,7 +130,7 @@ export function InvitePeopleDialog({
 
         <ScrollView
           contentContainerStyle={{ padding: space.lg, paddingTop: 0, gap: space.lg }}
-          keyboardShouldPersistTaps="handled"
+          {...keyboardScroll}
         >
           {searching ? (
             results.length === 0 ? (
@@ -175,6 +180,7 @@ export function InvitePeopleDialog({
           )}
         </ScrollView>
       </View>
+      </AboveKeyboard>
     </Modal>
   );
 }

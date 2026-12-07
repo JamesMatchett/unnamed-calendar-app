@@ -4,6 +4,7 @@ import { Modal, Pressable, ScrollView, Text, View } from "react-native";
 import { describeZone, offsetLabel, searchTimeZones } from "@/lib/timezones";
 import { radius, space, type, useTheme } from "@/theme";
 
+import { keyboardScroll } from "@/components/form";
 import { SearchBar } from "./SearchBar";
 
 /**
@@ -54,7 +55,7 @@ export function TimeZonePicker({
 
         <ScrollView
           contentContainerStyle={{ padding: space.lg, gap: space.xs }}
-          keyboardShouldPersistTaps="handled"
+          {...keyboardScroll}
         >
           {zones.length === 0 ? (
             <Text style={{ ...type.caption, color: t.color.textMuted }}>

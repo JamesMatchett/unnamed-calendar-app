@@ -2,6 +2,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { Modal, Pressable, ScrollView, Text, View } from "react-native";
 import { useEffect, useState } from "react";
 
+import { AboveKeyboard, keyboardScroll } from "@/components/form";
 import { SearchBar } from "@/components/SearchBar";
 import { Muted } from "@/components/ui";
 import { recentPlaces } from "@/db/repo";
@@ -51,6 +52,7 @@ export function PlaceDialog({
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
+      <AboveKeyboard>
       <Pressable
         onPress={onClose}
         style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.35)" }}
@@ -62,6 +64,9 @@ export function PlaceDialog({
           borderTopRightRadius: radius.lg,
           paddingBottom: space.xxl,
           maxHeight: "80%",
+          // With the keyboard up there is less room than that, and the list
+          // gives way rather than the sheet running off the top.
+          flexShrink: 1,
         }}
       >
         <View
@@ -88,7 +93,7 @@ export function PlaceDialog({
 
         <ScrollView
           contentContainerStyle={{ paddingHorizontal: space.lg, gap: space.xs }}
-          keyboardShouldPersistTaps="handled"
+          {...keyboardScroll}
         >
           {typed.length > 0 && !exact ? (
             <Row
@@ -128,6 +133,7 @@ export function PlaceDialog({
           ) : null}
         </ScrollView>
       </View>
+      </AboveKeyboard>
     </Modal>
   );
 }
