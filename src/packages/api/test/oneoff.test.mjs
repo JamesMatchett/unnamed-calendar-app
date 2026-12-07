@@ -38,6 +38,7 @@ const {
   joinByInvite,
   keptInvites,
   listCalendars,
+  listFriends,
   previewInvite,
   putProfile,
   removeFriend,
@@ -829,12 +830,26 @@ test("somebody who ignored the request is never shown the invite, and the asker 
   assert.equal((await askFriend(TABLE, JAMES, "maya", NOW, db)).ok, true);
   const before = await inviteByHandle(TABLE, DINNER_CAL, JAMES, "maya", NOW, db);
 
+  assert.deepEqual((await listFriends(TABLE, MAYA, db)).waiting.map((p) => p.userId), [JAMES]);
+  const sent = await listFriends(TABLE, JAMES, db);
+
   await removeFriend(TABLE, MAYA, JAMES, LATER, db);
+  // She did ignore it: it is off her list. His lists are what they were.
+  assert.deepEqual((await listFriends(TABLE, MAYA, db)).waiting, []);
+  assert.deepEqual(await listFriends(TABLE, JAMES, db), sent);
+
   const after = await inviteByHandle(TABLE, DRINKS_CAL, JAMES, "maya", LATER, db);
   // The same answer as before she ignored him.
   assert.deepEqual(after, before);
+  assert.equal((await invite(DRINKS_CAL, MAYA)).invitedBy, JAMES);
   assert.deepEqual(await waitingInvites(TABLE, MAYA, db), []);
   assert.equal((await acceptInvite(TABLE, DRINKS_CAL, MAYA, "Maya", LATER, db)).ok, false);
+
+  // And the cap is where it would have been: three more, and then no.
+  for (let n = 1; n <= 3; n += 1) {
+    assert.equal((await inviteByHandle(TABLE, await another(n), JAMES, "maya", LATER, db)).ok, true);
+  }
+  assert.deepEqual(await inviteByHandle(TABLE, await another(4), JAMES, "maya", LATER, db), CAP);
 });
 
 test("being asked by somebody is not having asked them", async () => {
@@ -1118,10 +1133,22 @@ test("no more than five invites are kept for one person behind one friend reques
   // The sixth is refused, with the whole answer: why, and nobody's id or name.
   assert.deepEqual(await inviteByHandle(TABLE, events[5], JAMES, "maya", NOW, db), CAP);
   assert.equal(await invite(events[5], MAYA), undefined);
-  // Asking again to one of the five writes nothing, so it is not refused.
+  // Asking again to one of the five is not refused: the five are counted
+  // without the event being asked to.
   assert.equal((await inviteByHandle(TABLE, events[0], JAMES, "maya", NOW, db)).ok, true);
   // It is five for each person, not five in all.
   assert.equal((await inviteByHandle(TABLE, events[5], JAMES, "omar", NOW, db)).ok, true);
+
+  // Somebody else's invite to the sixth changes nothing James is told. Sarah
+  // is a guest of it and has asked Maya to be friends too.
+  await inviteByHandle(TABLE, events[5], JAMES, "sarah", NOW, db);
+  assert.equal((await acceptInvite(TABLE, events[5], SARAH, "Sarah", NOW, db)).ok, true);
+  assert.equal((await askFriend(TABLE, SARAH, "maya", NOW, db)).ok, true);
+  assert.equal((await inviteByHandle(TABLE, events[5], SARAH, "maya", NOW, db)).ok, true);
+  assert.equal((await invite(events[5], MAYA)).invitedBy, SARAH);
+  assert.deepEqual(await inviteByHandle(TABLE, events[5], JAMES, "maya", NOW, db), CAP);
+  await declineInvite(TABLE, events[5], MAYA, db);
+  assert.deepEqual(await inviteByHandle(TABLE, events[5], JAMES, "maya", NOW, db), CAP);
 
   // An event called off leaves room: its invite is worth nothing and is not counted.
   await deleteCalendar(TABLE, events[0], JAMES, LATER, db);
@@ -1150,6 +1177,132 @@ test("the cap is only on invites that are being kept", async () => {
   assert.equal((await acceptFriend(TABLE, MAYA, JAMES, NOW, db)).ok, true);
   assert.equal((await inviteByHandle(TABLE, events[6], JAMES, "maya", NOW, db)).ok, true);
   assert.equal((await waitingInvites(TABLE, MAYA, db)).length, 7);
+});
+
+test("an event not made yet, or called off, still takes one of the five", async () => {
+  await maya();
+  assert.equal((await askFriend(TABLE, JAMES, "maya", NOW, db)).ok, true);
+
+  // Five calendars with no event in them. None of these invites is worth
+  // anything yet, so none is in the number Maya is shown, and each still
+  // counts: or James could ask to fifty and make the events afterwards.
+  const empty = [];
+  for (let n = 1; n <= 5; n += 1) {
+    const calendarId = `ONE01CALBARE${n}`.padEnd(DINNER_CAL.length, "0");
+    assert.equal((await createCalendar(TABLE, calendarId, JAMES, "James", NEW, NOW, db)).ok, true);
+    assert.equal((await inviteByHandle(TABLE, calendarId, JAMES, "maya", NOW, db)).ok, true);
+    empty.push(calendarId);
+  }
+  assert.equal(await kept(MAYA, JAMES), 0);
+  const sixth = await another(6);
+  assert.deepEqual(await inviteByHandle(TABLE, sixth, JAMES, "maya", NOW, db), CAP);
+  const BARE_EVENT = "01EVBARE".padEnd(DINNER.length, "0");
+
+  // Making one of the events does not change the count, and nor does
+  // calling it off again.
+  const made = await createEvent(TABLE, empty[0], BARE_EVENT, JAMES, NEW_EVENT, NOW, db);
+  assert.equal(made.ok, true);
+  assert.equal(await kept(MAYA, JAMES), 1);
+  assert.deepEqual(await inviteByHandle(TABLE, sixth, JAMES, "maya", NOW, db), CAP);
+  const off = await editEvent(
+    TABLE, empty[0], BARE_EVENT, JAMES, { status: "cancelled", version: 1 }, LATER, db,
+  );
+  assert.equal(off.ok, true);
+  assert.deepEqual(await inviteByHandle(TABLE, sixth, JAMES, "maya", LATER, db), CAP);
+
+  // Deleting the event's calendar is what makes room.
+  await deleteCalendar(TABLE, empty[1], JAMES, LATER, db);
+  assert.equal((await inviteByHandle(TABLE, sixth, JAMES, "maya", LATER, db)).ok, true);
+});
+
+test("an invite that has not reached somebody does not stand in a friend's way", async () => {
+  await dinner();
+  await maya();
+  // Sarah is a guest of the dinner. She has asked Maya to be friends and had
+  // no answer. James is Maya's friend.
+  await inviteByHandle(TABLE, DINNER_CAL, JAMES, "sarah", NOW, db);
+  assert.equal((await acceptInvite(TABLE, DINNER_CAL, SARAH, "Sarah", NOW, db)).ok, true);
+  assert.equal((await askFriend(TABLE, SARAH, "maya", NOW, db)).ok, true);
+  await befriend(JAMES, "maya", MAYA);
+  // Luke is a guest too, and has asked her as well.
+  await inviteByHandle(TABLE, DINNER_CAL, JAMES, "luke", NOW, db);
+  assert.equal((await acceptInvite(TABLE, DINNER_CAL, LUKE, "Luke", NOW, db)).ok, true);
+  assert.equal((await askFriend(TABLE, LUKE, "maya", NOW, db)).ok, true);
+
+  assert.equal((await inviteByHandle(TABLE, DINNER_CAL, SARAH, "maya", NOW, db)).ok, true);
+  assert.deepEqual(await waitingInvites(TABLE, MAYA, db), []);
+  // Luke's would reach her no sooner than Sarah's, so it replaces nothing.
+  assert.equal((await inviteByHandle(TABLE, DINNER_CAL, LUKE, "maya", LATER, db)).ok, true);
+  assert.equal((await invite(DINNER_CAL, MAYA)).invitedBy, SARAH);
+
+  // James asks. Sarah's invite would have stood, nothing would have been
+  // written, and Maya would have been shown neither.
+  assert.equal((await inviteByHandle(TABLE, DINNER_CAL, JAMES, "maya", LATER, db)).ok, true);
+  assert.deepEqual(
+    [(await invite(DINNER_CAL, MAYA)).invitedBy, (await invite(DINNER_CAL, MAYA)).invitedAt],
+    [JAMES, LATER],
+  );
+  const shown = await waitingInvites(TABLE, MAYA, db);
+  assert.deepEqual(shown.map((i) => i.invitedByName), ["James"]);
+  assert.equal(await kept(MAYA, SARAH), 0);
+
+  // It does not run the other way: Sarah, still not her friend, replaces
+  // nothing, and nor does a friend replace one that has reached her.
+  assert.equal((await inviteByHandle(TABLE, DINNER_CAL, SARAH, "maya", LATER, db)).ok, true);
+  assert.equal((await invite(DINNER_CAL, MAYA)).invitedBy, JAMES);
+  assert.equal((await acceptFriend(TABLE, MAYA, LUKE, NOW, db)).ok, true);
+  assert.equal((await inviteByHandle(TABLE, DINNER_CAL, LUKE, "maya", LATER, db)).ok, true);
+  assert.equal((await invite(DINNER_CAL, MAYA)).invitedBy, JAMES);
+  assert.equal((await acceptInvite(TABLE, DINNER_CAL, MAYA, "Maya", LATER, db)).ok, true);
+});
+
+test("the five are the asker's own, in events the asker is still in", async () => {
+  await maya();
+  assert.equal((await askFriend(TABLE, JAMES, "maya", NOW, db)).ok, true);
+  assert.equal((await askFriend(TABLE, SARAH, "maya", NOW, db)).ok, true);
+
+  // Sarah is a guest of six of James's events, and asks Maya to five.
+  const events = [];
+  for (let n = 1; n <= 6; n += 1) {
+    const calendarId = await another(n);
+    await inviteByHandle(TABLE, calendarId, JAMES, "sarah", NOW, db);
+    assert.equal((await acceptInvite(TABLE, calendarId, SARAH, "Sarah", NOW, db)).ok, true);
+    events.push(calendarId);
+  }
+  for (const calendarId of events.slice(0, 5)) {
+    assert.equal((await inviteByHandle(TABLE, calendarId, SARAH, "maya", NOW, db)).ok, true);
+  }
+  assert.deepEqual(await inviteByHandle(TABLE, events[5], SARAH, "maya", NOW, db), CAP);
+
+  // They are hers. James has asked Maya to nothing, and is not refused.
+  const more = await another(7);
+  assert.equal((await inviteByHandle(TABLE, more, JAMES, "maya", NOW, db)).ok, true);
+
+  // James removes her from one. Her invite there is worth nothing while she
+  // is out of it, and there is room for another.
+  assert.equal((await removeMember(TABLE, events[0], JAMES, SARAH, "removed", LATER, db)).ok, true);
+  assert.equal((await inviteByHandle(TABLE, events[5], SARAH, "maya", LATER, db)).ok, true);
+});
+
+test("an invite hidden by the setting going off does not stand in a friend's way either", async () => {
+  await dinner();
+  await maya();
+  await inviteByHandle(TABLE, DINNER_CAL, JAMES, "sarah", NOW, db);
+  assert.equal((await acceptInvite(TABLE, DINNER_CAL, SARAH, "Sarah", NOW, db)).ok, true);
+  await befriend(JAMES, "maya", MAYA);
+
+  // Sarah, a stranger to Maya, asks while Maya takes invites from anybody.
+  await putProfile(TABLE, MAYA, { openInvites: true }, NOW, db);
+  assert.equal((await inviteByHandle(TABLE, DINNER_CAL, SARAH, "maya", NOW, db)).ok, true);
+  // While it reaches her it stands, and James's asking writes nothing.
+  assert.equal((await inviteByHandle(TABLE, DINNER_CAL, JAMES, "maya", LATER, db)).ok, true);
+  assert.equal((await invite(DINNER_CAL, MAYA)).invitedBy, SARAH);
+
+  await putProfile(TABLE, MAYA, { openInvites: false }, NOW, db);
+  assert.deepEqual(await waitingInvites(TABLE, MAYA, db), []);
+  assert.equal((await inviteByHandle(TABLE, DINNER_CAL, JAMES, "maya", LATER, db)).ok, true);
+  assert.equal((await invite(DINNER_CAL, MAYA)).invitedBy, JAMES);
+  assert.equal((await waitingInvites(TABLE, MAYA, db)).length, 1);
 });
 
 const RATE = {
@@ -1192,9 +1345,14 @@ test("asking people who are not friends is limited by the hour, and asking frien
   // Later in the same hour is the same hour.
   assert.deepEqual(await inviteByHandle(TABLE, events[20], JAMES, "maya", "2026-12-05T12:59:59.000Z", db), RATE);
 
-  // Asking again where an invite stands writes nothing and is not refused,
-  // and a friend can still be asked.
-  assert.equal((await inviteByHandle(TABLE, events[0], JAMES, "maya", NOW, db)).ok, true);
+  // Asking again where an invite stands is refused the same, and so is
+  // asking again where she has said no: at the limit, the answer says
+  // nothing about what became of an invite.
+  assert.deepEqual(await inviteByHandle(TABLE, events[0], JAMES, "maya", NOW, db), RATE);
+  await declineInvite(TABLE, events[1], MAYA, db);
+  assert.deepEqual(await inviteByHandle(TABLE, events[1], JAMES, "maya", NOW, db), RATE);
+  assert.equal(await invite(events[1], MAYA), undefined);
+  // A friend can still be asked.
   assert.equal((await inviteByHandle(TABLE, events[0], JAMES, "luke", NOW, db)).ok, true);
   // It is his limit. Sarah, a guest of the first, has her own.
   await acceptInvite(TABLE, events[0], SARAH, "Sarah", NOW, db);
@@ -1207,6 +1365,13 @@ test("asking people who are not friends is limited by the hour, and asking frien
     [(await limit()).hour, (await limit()).asked],
     ["2026-12-05T13", 1],
   );
+  // An ask stamped in the hour before, arriving now, does not start it a
+  // third time: it is refused, and the count is as it was.
+  assert.deepEqual(await inviteByHandle(TABLE, events[21], JAMES, "maya", "2026-12-05T12:59:59.999Z", db), RATE);
+  assert.deepEqual(
+    [(await limit()).hour, (await limit()).asked],
+    ["2026-12-05T13", 1],
+  );
 });
 
 test("an invite kept behind a friend request counts towards the hour as well", async () => {
@@ -1215,11 +1380,16 @@ test("an invite kept behind a friend request counts towards the hour as well", a
   const first = await another(1);
   assert.equal((await inviteByHandle(TABLE, first, JAMES, "maya", NOW, db)).ok, true);
   assert.equal((await limit()).asked, 1);
+  // Asking again counts too, though nothing is written: every ask of
+  // somebody who is not a friend does.
+  assert.equal((await inviteByHandle(TABLE, first, JAMES, "maya", "2026-12-05T12:30:00.000Z", db)).ok, true);
+  assert.equal((await invite(first, MAYA)).invitedAt, NOW);
+  assert.equal((await limit()).asked, 2);
   // One refused by the cap is not counted.
   for (let n = 2; n <= 5; n += 1) await inviteByHandle(TABLE, await another(n), JAMES, "maya", NOW, db);
-  assert.equal((await limit()).asked, 5);
+  assert.equal((await limit()).asked, 6);
   assert.equal((await inviteByHandle(TABLE, await another(6), JAMES, "maya", NOW, db)).reason, "invite_cap");
-  assert.equal((await limit()).asked, 5);
+  assert.equal((await limit()).asked, 6);
 });
 
 test("the route says a rate refusal is for now", async () => {
@@ -1229,29 +1399,29 @@ test("the route says a rate refusal is for now", async () => {
     await maya();
     await putProfile(TABLE, MAYA, { openInvites: true }, NOW, db);
     const calendarId = await another(1);
-    // The hour the route will count in is the real one, so fill that.
-    const hour = new Date().toISOString().slice(0, 13);
+    // The route is given the clock, so the hour it counts in is known.
+    const hour = NOW.slice(0, 13);
     await db.send(
       new PutCommand({
         TableName: TABLE,
         Item: { PK: userPk(JAMES), SK: SK.inviteLimit(), entityType: "inviteLimit", userId: JAMES, hour, asked: 20 },
       }),
     );
-    const result = await route({
-      version: "2.0",
-      routeKey: "PUT /v1/calendars/{calendarId}/invited/{handle}",
-      pathParameters: { calendarId, handle: "maya" },
-      requestContext: { authorizer: { jwt: { claims: { sub: `sub-${JAMES}`, uid: JAMES, name: JAMES } } } },
+    const result = await route(
+      {
+        version: "2.0",
+        routeKey: "PUT /v1/calendars/{calendarId}/invited/{handle}",
+        pathParameters: { calendarId, handle: "maya" },
+        requestContext: { authorizer: { jwt: { claims: { sub: `sub-${JAMES}`, uid: JAMES, name: JAMES } } } },
+      },
+      Date.parse(NOW),
+    );
+    assert.equal(result.statusCode, 429);
+    assert.deepEqual(JSON.parse(result.body), {
+      error: "too_many_requests",
+      reason: "invite_rate",
+      detail: RATE.detail,
     });
-    // Skipped at the turn of an hour, when the route's clock has moved on.
-    if (new Date().toISOString().slice(0, 13) === hour) {
-      assert.equal(result.statusCode, 429);
-      assert.deepEqual(JSON.parse(result.body), {
-        error: "too_many_requests",
-        reason: "invite_rate",
-        detail: RATE.detail,
-      });
-    }
   } finally {
     delete process.env.CALDER_TABLE;
   }

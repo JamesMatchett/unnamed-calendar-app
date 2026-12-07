@@ -766,9 +766,11 @@ export const NON_FRIEND_INVITES_PER_HOUR = 20;
  * and counting on in the same one are each one conditional write, so two
  * asks at once cannot both take the last place. The new hour is tried first:
  * of two asks at the turn of the hour one starts it, and the other, finding
- * it started, counts on. Hours are counted by the clock and not from the
- * first ask, so a burst across the turn of the hour can reach twice the
- * limit. It is a brake and not a meter.
+ * it started, counts on. Only a later hour starts the count again: an ask
+ * stamped in the hour before, arriving after the turn, would otherwise put
+ * the new hour's count back to one, so it is refused. Hours are counted by
+ * the clock and not from the first ask, so a burst across the turn of the
+ * hour can reach twice the limit. It is a brake and not a meter.
  */
 async function spendNonFriendInvite(
   table: string,
@@ -805,7 +807,7 @@ async function spendNonFriendInvite(
         TableName: table,
         Key,
         UpdateExpression: "SET #hour = :hour, #asked = :one, entityType = :type, userId = :me",
-        ConditionExpression: "attribute_not_exists(#hour) OR #hour <> :hour",
+        ConditionExpression: "attribute_not_exists(#hour) OR #hour < :hour",
         ExpressionAttributeNames: names,
         ExpressionAttributeValues: { ":one": 1, ":hour": hour, ":type": "inviteLimit", ":me": actor },
       }),
@@ -860,15 +862,30 @@ async function spendNonFriendInvite(
  * something whoever asks can see for themselves, and before everything else,
  * so that somebody who may not ask learns nothing more about the person.
  *
- * TWO LIMITS, both on asking somebody who is not a friend, and both only
- * when an invite would be written (asking again where one stands is free).
- * No more than KEPT_INVITES_MAX may be kept for one person behind one friend
- * request: they are not shown them, so nothing else would stop a request
- * arriving with fifty. And no more than NON_FRIEND_INVITES_PER_HOUR in an
- * hour across everybody. The first is counted from the invites themselves
- * and is not a lock, so two asks at once can leave one over: a soft cap, as
- * the owner asked for. The cap is refused for good and the rate for now, so
+ * TWO LIMITS, both on asking somebody who is not a friend. No more than
+ * KEPT_INVITES_MAX may be kept for one person behind one friend request:
+ * they are not shown them, so nothing else would stop a request arriving
+ * with fifty. And no more than NON_FRIEND_INVITES_PER_HOUR asks in an hour
+ * across everybody. The cap is refused for good and the rate for now, so
  * they are told apart by status as well as by reason.
+ *
+ * Both are decided BEFORE the invite already waiting is looked at, and from
+ * nothing that depends on it: the cap from the asker's invites to OTHER
+ * events (`heldFor`), the hour from every ask, written or not. Were they
+ * applied only when an invite would be written, an asker at either limit
+ * could ask again and read off whether their invite was still waiting or
+ * had been declined, and whether somebody else's was there. So asking again
+ * where an invite stands costs one of the hour and is never refused by the
+ * cap.
+ *
+ * The cap is counted from the invites themselves and is not a lock, so asks
+ * made at the same moment can each pass it: a soft cap, as the owner asked
+ * for, with the hour's limit behind it.
+ *
+ * AN INVITE THAT HAS NOT REACHED THEM DOES NOT STAND IN A FRIEND'S WAY. One
+ * kept for somebody they have not said yes to would otherwise be the invite
+ * to this event, a friend asking afterwards would write nothing, and the
+ * person would never be shown either. The friend's replaces it.
  */
 export async function inviteByHandle(
   table: string,
@@ -922,6 +939,29 @@ export async function inviteByHandle(
     };
   }
 
+  // The limits on asking somebody who is not a friend, before the invite
+  // already waiting is read, so that neither answer says anything about it.
+  if (they !== "friends") {
+    // Kept behind a friend request, so nothing they can see is growing. Only
+    // then: for somebody open to anybody nothing is kept.
+    if (!open && (await heldFor(table, holder.userId, actor, calendarId, db)) >= KEPT_INVITES_MAX) {
+      return {
+        ok: false,
+        status: 403,
+        reason: "invite_cap",
+        detail: `no more than ${KEPT_INVITES_MAX} invites wait for a friend request to be answered`,
+      };
+    }
+    if (!(await spendNonFriendInvite(table, actor, now, db))) {
+      return {
+        ok: false,
+        status: 429,
+        reason: "invite_rate",
+        detail: "too many people who are not your friends asked in the last hour; try again later",
+      };
+    }
+  }
+
   // An invite already waiting for them stands, unless it is one `standing`
   // would refuse for who made it: somebody no longer in the event, or a guest
   // asking back a person who was removed. That one counts for nothing, and
@@ -935,33 +975,16 @@ export async function inviteByHandle(
   const lapsed =
     waiting !== undefined &&
     (!isActiveMember(by) || (theirs?.wasRemoved === true && !isOwner(by)));
-
-  // The limits on asking somebody who is not a friend. Only when an invite
-  // is about to be written: asking again where one stands writes nothing.
-  if (they !== "friends" && (waiting === undefined || lapsed)) {
-    // Kept behind a friend request, so nothing they can see is growing. Asked
-    // only then: for somebody open to anybody nothing is kept, and the count
-    // would be nought after several reads.
-    if (!open) {
-      const kept = (await keptInvites(table, holder.userId, [actor], db)).get(actor) ?? 0;
-      if (kept >= KEPT_INVITES_MAX) {
-        return {
-          ok: false,
-          status: 403,
-          reason: "invite_cap",
-          detail: `no more than ${KEPT_INVITES_MAX} invites wait for a friend request to be answered`,
-        };
-      }
-    }
-    if (!(await spendNonFriendInvite(table, actor, now, db))) {
-      return {
-        ok: false,
-        status: 429,
-        reason: "invite_rate",
-        detail: "too many people who are not your friends asked in the last hour; try again later",
-      };
-    }
-  }
+  // Nor does one stand that has not reached them, when this one would: a
+  // friend is asking, and what waits was made by somebody they have not said
+  // yes to. Somebody who is not a friend replaces nothing this way.
+  const unseen =
+    waiting !== undefined &&
+    !lapsed &&
+    they === "friends" &&
+    waiting.invitedBy !== actor &&
+    !(await reaching(table, holder.userId, db)(waiting.invitedBy));
+  const replaced = lapsed || unseen;
 
   const invite: PendingInviteItem = {
     ...key,
@@ -976,10 +999,10 @@ export async function inviteByHandle(
       new PutCommand({
         TableName: table,
         Item: invite,
-        // Replacing is conditional on the invite still being the lapsed one
-        // that was read, so two people asking at once cannot overwrite an
-        // invite that stands.
-        ...(lapsed
+        // Replacing is conditional on the invite still being the one that
+        // was read, so two people asking at once cannot overwrite an invite
+        // that stands.
+        ...(replaced
           ? {
               ConditionExpression: "attribute_not_exists(SK) OR invitedBy = :was",
               ExpressionAttributeValues: { ":was": waiting.invitedBy },
@@ -1095,6 +1118,9 @@ async function invitesFor(
           ":pk": userPk(invitee),
           ":prefix": SK_PREFIX.pendingInviteForUser,
         },
+        // The cap is counted from this, and an invite made a moment ago has
+        // to be in it.
+        ConsistentRead: true,
         ...(cursor === undefined ? {} : { ExclusiveStartKey: cursor }),
       }),
     );
@@ -1102,6 +1128,46 @@ async function invitesFor(
     cursor = page.LastEvaluatedKey;
   } while (cursor !== undefined);
   return mine;
+}
+
+/**
+ * How many invites one asker has waiting for somebody who has not said yes
+ * to their friend request, other than to one event: what the cap is counted
+ * from (inviteByHandle).
+ *
+ * Not the number the person is shown (`keptInvites`), in two ways, and both
+ * are so that the cap cannot be got round or read from:
+ *
+ * An event that has been called off, or not made yet, still counts while its
+ * calendar is there and the asker is in it. Counted by `standing`, an asker
+ * could ask to any number of events that did not stand yet, each counting
+ * for nothing, and then make them stand. Deleting the event, which deletes
+ * its calendar, or leaving it, is what makes room.
+ *
+ * And the event being asked to is left out, so the answer is the same
+ * whether or not an invite to it is already waiting.
+ *
+ * Nobody calls this for somebody whose invites reach the person, so whether
+ * each has reached them is not asked again.
+ */
+async function heldFor(
+  table: string,
+  invitee: UserId,
+  asker: UserId,
+  except: CalendarId,
+  db: DynamoDBDocumentClient,
+): Promise<number> {
+  let held = 0;
+  for (const invite of await invitesFor(table, invitee, db)) {
+    if (invite.invitedBy !== asker || invite.calendarId === except) continue;
+    const pk = calendarPk(invite.calendarId);
+    const [calendar, theirs] = await Promise.all([
+      read<CalendarItem>(table, pk, SK.meta(), db),
+      read<MembershipItem>(table, pk, SK.member(asker), db),
+    ]);
+    if (calendar?.status === "active" && isActiveMember(theirs)) held += 1;
+  }
+  return held;
 }
 
 /**
