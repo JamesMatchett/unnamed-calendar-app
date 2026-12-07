@@ -1519,29 +1519,7 @@ export function createOneOffEvent(input: NewEvent, guestIds: readonly string[]):
       stamp(1),
       `event:${eventId}`,
     ]);
-    guestIds.forEach((userId, index) => {
-      const person = db.getFirstSync<{ handle: string }>(
-        "SELECT handle FROM directory WHERE user_id = ?",
-        [userId],
-      );
-      if (!person || userId === CURRENT_USER_ID) return;
-      db.runSync(
-        `INSERT INTO sent_invites (calendar_id, user_id, invited_at) VALUES (?,?,?)
-         ON CONFLICT (calendar_id, user_id) DO NOTHING`,
-        [calendarId, userId, now],
-      );
-      if (isExamplePerson(userId)) return;
-      db.runSync(
-        `INSERT OR REPLACE INTO mutation_queue (mutation_id, calendar_id, method, path, body, queued_at)
-         VALUES (?,?, 'PUT', ?, '{}', ?)`,
-        [
-          askedMutationId(calendarId, person.handle),
-          calendarId,
-          `/v1/calendars/${calendarId}/invited/${person.handle}`,
-          stamp(2 + index),
-        ],
-      );
-    });
+    guestIds.forEach((userId, index) => ask(db, calendarId, userId, stamp(2 + index)));
   });
 
   notifyChanged();
@@ -1550,6 +1528,56 @@ export function createOneOffEvent(input: NewEvent, guestIds: readonly string[]):
 
 const askedMutationId = (calendarId: string, handle: string): string =>
   `invited:${calendarId}:${handle}`;
+
+/**
+ * Write one person down as asked to a one-off event and queue the asking.
+ * Inside the caller's transaction. `queuedAt` is when the write takes its
+ * turn in the queue (createOneOffEvent says why that matters).
+ */
+function ask(
+  db: ReturnType<typeof getDb>,
+  calendarId: string,
+  userId: string,
+  queuedAt: string,
+): void {
+  const person = db.getFirstSync<{ handle: string }>(
+    "SELECT handle FROM directory WHERE user_id = ?",
+    [userId],
+  );
+  if (!person || userId === CURRENT_USER_ID) return;
+  db.runSync(
+    `INSERT INTO sent_invites (calendar_id, user_id, invited_at) VALUES (?,?,?)
+     ON CONFLICT (calendar_id, user_id) DO NOTHING`,
+    [calendarId, userId, queuedAt],
+  );
+  if (isExamplePerson(userId)) return;
+  db.runSync(
+    `INSERT OR REPLACE INTO mutation_queue (mutation_id, calendar_id, method, path, body, queued_at)
+     VALUES (?,?, 'PUT', ?, '{}', ?)`,
+    [
+      askedMutationId(calendarId, person.handle),
+      calendarId,
+      `/v1/calendars/${calendarId}/invited/${person.handle}`,
+      queuedAt,
+    ],
+  );
+}
+
+/**
+ * Ask one more person to a one-off event that already exists.
+ *
+ * Anybody in the event may (decision 53), so this is the same write whether
+ * I made the event or came to it as a guest. The server is what says no, to
+ * a guest asking back somebody its maker removed, and the queue tells
+ * whoever asked when it does (sync.ts).
+ */
+export function askToOneOff(calendarId: string, userId: string): void {
+  if (!isOneOffCalendarId(calendarId)) return;
+  const db = getDb();
+  const now = new Date().toISOString();
+  db.withTransactionSync(() => ask(db, calendarId, userId, now));
+  notifyChanged();
+}
 
 /** Somebody asked to a one-off event who has not come in. */
 export interface AskedRow {

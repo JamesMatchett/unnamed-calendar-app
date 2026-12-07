@@ -11,10 +11,12 @@ import { TABLE, freshTable } from "./table.mjs";
  * real engine and the built bundle.
  *
  * This is a second way to become a member of something another person made,
- * so what is tested is who can use it: only whoever made the event can ask,
- * only the person asked can say yes, an invite is worth nothing once the
- * event behind it is gone, and none of it works for an ordinary calendar or
- * a person's own plans.
+ * so what is tested is who can use it: only somebody in the event can ask
+ * (its maker, or a guest who has said yes: decision 53), only the person
+ * asked can say yes, an invite is worth nothing once the event behind it or
+ * the person who made it has gone, somebody removed comes back by the maker's
+ * asking alone, and none of it works for an ordinary calendar or a person's
+ * own plans.
  */
 
 const {
@@ -264,7 +266,7 @@ test("nobody asks themselves", async () => {
   assert.equal(asked.status, 409);
 });
 
-test("only whoever made the event may ask people to it", async () => {
+test("anybody in the event may ask, and nobody outside it", async () => {
   await dinner();
 
   // Somebody outside it is told what they are told about any calendar.
@@ -272,13 +274,93 @@ test("only whoever made the event may ask people to it", async () => {
   assert.equal(stranger.ok, false);
   assert.equal(stranger.status, 404);
 
-  // A guest cannot bring a guest.
+  // Being asked is not being in: until she says yes she can ask nobody.
   await inviteByHandle(TABLE, DINNER_CAL, JAMES, "sarah", NOW, db);
+  const early = await inviteByHandle(TABLE, DINNER_CAL, SARAH, "luke", NOW, db);
+  assert.equal(early.ok, false);
+  assert.equal(early.status, 404);
+  assert.equal(await invite(DINNER_CAL, LUKE), undefined);
+
+  // A guest brings a guest (decision 53).
   await acceptInvite(TABLE, DINNER_CAL, SARAH, "Sarah", LATER, db);
   const guest = await inviteByHandle(TABLE, DINNER_CAL, SARAH, "luke", LATER, db);
-  assert.equal(guest.ok, false);
-  assert.equal(guest.status, 403);
-  assert.equal(await invite(DINNER_CAL, LUKE), undefined);
+  assert.equal(guest.ok, true);
+  assert.equal(guest.invited.state, "invited");
+  assert.equal((await invite(DINNER_CAL, LUKE)).invitedBy, SARAH);
+
+  // Luke is told it was Sarah who asked, and comes in as she did: a member,
+  // by the one way in, and never an owner.
+  const [waiting] = await waitingInvites(TABLE, LUKE, db);
+  assert.equal(waiting.invitedByName, "Sarah");
+  const yes = await acceptInvite(TABLE, DINNER_CAL, LUKE, "Luke", LATER, db);
+  assert.equal(yes.ok, true);
+  assert.equal(yes.membership.role, "member");
+  assert.equal(yes.membership.invitedBy, SARAH);
+  assert.equal((await member(DINNER_CAL, JAMES)).role, "owner");
+  assert.equal((await member(DINNER_CAL, SARAH)).role, "member");
+});
+
+test("a guest's asking does not replace an invite that stands", async () => {
+  await dinner();
+  await inviteByHandle(TABLE, DINNER_CAL, JAMES, "sarah", NOW, db);
+  await acceptInvite(TABLE, DINNER_CAL, SARAH, "Sarah", NOW, db);
+  await inviteByHandle(TABLE, DINNER_CAL, JAMES, "luke", NOW, db);
+
+  const again = await inviteByHandle(TABLE, DINNER_CAL, SARAH, "luke", LATER, db);
+  assert.equal(again.ok, true);
+  const kept = await invite(DINNER_CAL, LUKE);
+  assert.equal(kept.invitedBy, JAMES);
+  assert.equal(kept.invitedAt, NOW);
+});
+
+test("a guest's invite counts only while that guest is in the event", async () => {
+  await dinner();
+  await inviteByHandle(TABLE, DINNER_CAL, JAMES, "sarah", NOW, db);
+  await acceptInvite(TABLE, DINNER_CAL, SARAH, "Sarah", NOW, db);
+  await inviteByHandle(TABLE, DINNER_CAL, SARAH, "luke", NOW, db);
+  assert.equal((await waitingInvites(TABLE, LUKE, db)).length, 1);
+
+  // A guest can leave. Whoever made the event cannot, being its last owner.
+  const stuck = await removeMember(TABLE, DINNER_CAL, JAMES, JAMES, "left", LATER, db);
+  assert.equal(stuck.ok, false);
+  assert.equal(stuck.status, 409);
+  const left = await removeMember(TABLE, DINNER_CAL, SARAH, SARAH, "left", LATER, db);
+  assert.equal(left.ok, true);
+  assert.equal((await member(DINNER_CAL, SARAH)).status, "left");
+  assert.equal((await accessTo(TABLE, DINNER_CAL, SARAH, db)).ok, false);
+
+  // Her invite to Luke went with her: it is not shown and opens nothing.
+  assert.deepEqual(await waitingInvites(TABLE, LUKE, db), []);
+  const tried = await acceptInvite(TABLE, DINNER_CAL, LUKE, "Luke", LATER, db);
+  assert.equal(tried.ok, false);
+  assert.equal(tried.status, 404);
+  assert.equal(await member(DINNER_CAL, LUKE), undefined);
+
+  // And having left, she can ask nobody.
+  const after = await inviteByHandle(TABLE, DINNER_CAL, SARAH, "luke", LATER, db);
+  assert.equal(after.ok, false);
+  assert.equal(after.status, 404);
+
+  // The dead invite does not stop Luke being asked again by somebody who is
+  // in: it is replaced, and the new one is good.
+  const again = await inviteByHandle(TABLE, DINNER_CAL, JAMES, "luke", LATER, db);
+  assert.equal(again.ok, true);
+  const kept = await invite(DINNER_CAL, LUKE);
+  assert.equal(kept.invitedBy, JAMES);
+  assert.equal(kept.invitedAt, LATER);
+  assert.equal((await acceptInvite(TABLE, DINNER_CAL, LUKE, "Luke", LATER, db)).ok, true);
+});
+
+test("removing a guest withdraws the invites that guest made", async () => {
+  await dinner();
+  await inviteByHandle(TABLE, DINNER_CAL, JAMES, "sarah", NOW, db);
+  await acceptInvite(TABLE, DINNER_CAL, SARAH, "Sarah", NOW, db);
+  await inviteByHandle(TABLE, DINNER_CAL, SARAH, "luke", NOW, db);
+
+  assert.equal((await removeMember(TABLE, DINNER_CAL, JAMES, SARAH, "removed", LATER, db)).ok, true);
+  assert.deepEqual(await waitingInvites(TABLE, LUKE, db), []);
+  assert.equal((await acceptInvite(TABLE, DINNER_CAL, LUKE, "Luke", LATER, db)).ok, false);
+  assert.equal(await member(DINNER_CAL, LUKE), undefined);
 });
 
 test("nobody is asked by name to an ordinary calendar, or to a person's own plans", async () => {
@@ -512,6 +594,64 @@ test("somebody removed comes back only if they are asked again", async () => {
   assert.equal(back.membership.role, "member");
   // The mark of having been removed outlasts the return.
   assert.equal(back.membership.wasRemoved, true);
+});
+
+test("somebody removed is asked back by whoever made the event, and by no guest", async () => {
+  await dinner();
+  for (const [handle, id, name] of [["sarah", SARAH, "Sarah"], ["luke", LUKE, "Luke"]]) {
+    await inviteByHandle(TABLE, DINNER_CAL, JAMES, handle, NOW, db);
+    await acceptInvite(TABLE, DINNER_CAL, id, name, NOW, db);
+  }
+  assert.equal((await removeMember(TABLE, DINNER_CAL, JAMES, LUKE, "removed", LATER, db)).ok, true);
+
+  // Saying yes to an invite skips approval, so a guest naming Luke again
+  // would undo James's removing him without James.
+  const guest = await inviteByHandle(TABLE, DINNER_CAL, SARAH, "luke", LATER, db);
+  assert.equal(guest.ok, false);
+  assert.equal(guest.status, 403);
+  assert.equal(await invite(DINNER_CAL, LUKE), undefined);
+
+  // The same invite turning up some other way is still worth nothing.
+  await db.send(
+    new PutCommand({
+      TableName: TABLE,
+      Item: {
+        PK: userPk(LUKE),
+        SK: SK.pendingInviteForUser(DINNER_CAL),
+        entityType: "pendingInvite",
+        calendarId: DINNER_CAL,
+        userId: LUKE,
+        invitedBy: SARAH,
+        invitedAt: LATER,
+      },
+    }),
+  );
+  assert.deepEqual(await waitingInvites(TABLE, LUKE, db), []);
+  assert.equal((await acceptInvite(TABLE, DINNER_CAL, LUKE, "Luke", LATER, db)).ok, false);
+  assert.equal((await member(DINNER_CAL, LUKE)).status, "removed");
+
+  // That guest's invite counts for nothing, so James's asking replaces it.
+  assert.equal((await inviteByHandle(TABLE, DINNER_CAL, JAMES, "luke", LATER, db)).ok, true);
+  assert.equal((await invite(DINNER_CAL, LUKE)).invitedBy, JAMES);
+  const back = await acceptInvite(TABLE, DINNER_CAL, LUKE, "Luke", LATER, db);
+  assert.equal(back.ok, true);
+  assert.equal(back.membership.role, "member");
+  assert.equal(back.membership.wasRemoved, true);
+});
+
+test("somebody who left of their own accord can be asked back by a guest", async () => {
+  await dinner();
+  for (const [handle, id, name] of [["sarah", SARAH, "Sarah"], ["luke", LUKE, "Luke"]]) {
+    await inviteByHandle(TABLE, DINNER_CAL, JAMES, handle, NOW, db);
+    await acceptInvite(TABLE, DINNER_CAL, id, name, NOW, db);
+  }
+  assert.equal((await removeMember(TABLE, DINNER_CAL, LUKE, LUKE, "left", LATER, db)).ok, true);
+
+  assert.equal((await inviteByHandle(TABLE, DINNER_CAL, SARAH, "luke", LATER, db)).ok, true);
+  const back = await acceptInvite(TABLE, DINNER_CAL, LUKE, "Luke", LATER, db);
+  assert.equal(back.ok, true);
+  assert.equal(back.membership.role, "member");
+  assert.equal(back.membership.status, "active");
 });
 
 // --- the routes ------------------------------------------------------------------

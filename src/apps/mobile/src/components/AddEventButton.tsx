@@ -29,7 +29,8 @@ const SIDES: { value: Side; label: string }[] = [
  *   Add to a calendar   an event has to belong somewhere, and guessing would
  *                       file a Friday five-a-side into a holiday.
  *   Invite friends      an event that belongs to no calendar: a one-off, for
- *                       the people picked here and nobody else.
+ *                       the people picked here and whoever they go on to
+ *                       invite (decision 53).
  *
  * The picker is a modal rather than a route because the answer comes straight
  * back as a value (same reasoning as TimeZonePicker).
@@ -201,8 +202,8 @@ export function AddEventButton() {
             <>
               <ScrollView contentContainerStyle={{ paddingHorizontal: space.lg, gap: space.sm }}>
                 <Muted>
-                  A one-off event, in none of your calendars. Only the people
-                  you pick are asked.
+                  A one-off event, in none of your calendars. You pick who to
+                  ask, and anyone who says yes can invite others.
                 </Muted>
                 {people.map((p) => {
                   const picked = chosen.includes(p.user_id);
