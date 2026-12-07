@@ -310,8 +310,9 @@ This is the one large piece of code between here and a useful test.
           me" shows you every kept invite in full while the requests behind them
           are still unanswered; and removing somebody who had already left a
           moment before now marks them removed, so only you can ask them back
-          (it used to be recorded as done and mark nothing). **Not seen on a device.** **Do not merge this before
-          a build with 2 is on the phones**: an older build cannot send a friend
+          (it used to be recorded as done and mark nothing). **Not seen on a device.** **Merged on your word on 7 December,
+          with a build to follow. Until a build with 2 and this in it is on a
+          phone**, that phone cannot send a friend
           request, so every invite it sends is refused, with the wrong reason ("They
           were removed from this event"). And invites already waiting stop being shown
           until the two people are friends on the server; they are kept, not deleted.
