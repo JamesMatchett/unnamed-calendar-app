@@ -178,12 +178,11 @@ export const KEPT_INVITES_MAX = 5;
  * app has ever minted is capital letters and digits and about this long (a
  * ULID, or one behind a three-letter prefix).
  *
- * So a calendar or an event is not made with any other (the one exception
- * is a person's own plans, whose id holds their account's and is sent to
- * nobody else). And because rows made before that was checked may be there,
- * it is checked again at each place an id is handed to somebody OUTSIDE the
- * calendar, who has had no chance to see what they are joining: an invite
- * by name, the calendar's link, and the event of a one-off.
+ * So a calendar or an event is not made with any other. And because rows
+ * made before that was checked may be there, it is checked again at each
+ * place an id is handed to somebody OUTSIDE the calendar, who has had no
+ * chance to see what they are joining: an invite by name, the calendar's
+ * link, and the event of a one-off.
  */
 export const isMintedId = (id: unknown): id is string =>
   typeof id === "string" && /^[0-9A-Z]{20,32}$/.test(id);

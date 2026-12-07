@@ -76,7 +76,7 @@ export interface NewCalendar {
 
 export type Created =
   | { readonly ok: true; readonly created: boolean; readonly calendar: CalendarItem }
-  | { readonly ok: false; readonly status: 409; readonly detail: string };
+  | { readonly ok: false; readonly status: 400 | 409; readonly detail: string };
 
 /**
  * Create a calendar, or notice it is already there.
@@ -116,8 +116,9 @@ export async function createCalendar(
     return { ok: false, status: 409, detail: "that calendar id belongs to another account" };
   }
   // The id is the phone's to make, and other people's phones are sent it and
-  // put it in paths (isMintedId). A person's own plans is sent to nobody.
-  if (!isOwnPlansCalendarId(calendarId) && !isMintedId(calendarId)) {
+  // put it in paths (isMintedId). A person's own plans has that shape too:
+  // it is three letters before their account's id, which the server mints.
+  if (!isMintedId(calendarId)) {
     return { ok: false, status: 400, detail: "that is not a calendar id" };
   }
 

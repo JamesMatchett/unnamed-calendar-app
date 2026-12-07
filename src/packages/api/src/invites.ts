@@ -1240,9 +1240,11 @@ async function standing(
  * The app puts one event in such a calendar, but the API lets its maker add
  * more and cancel them, so the one that stands may have any number of dead
  * ones before it. The table does the looking (the filter), a page at a time.
- * Three pages is some thousands of events, and the reading stops there: the
- * calendar is its maker's to fill, and this runs in the request of whoever
- * they asked.
+ * Three pages is some thousands of events of an ordinary size, and the
+ * reading stops there: the calendar is its maker's to fill, and this runs in
+ * the request of whoever they asked. A page is a megabyte, so a maker who
+ * puts three megabytes of cancelled events before the one that stands has
+ * hidden it, from the people they asked themselves and nobody else.
  */
 async function activeEventOf(
   table: string,
