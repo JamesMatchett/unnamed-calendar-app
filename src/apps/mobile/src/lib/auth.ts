@@ -26,10 +26,18 @@ export const PROVIDER_LABEL: Record<Provider, string> = {
   email: "email",
 };
 
-/** Cognito's own names for the providers, which the hosted flow expects. */
+/**
+ * Cognito's own names for the providers, which the hosted flow expects.
+ *
+ * COGNITO is the pool's own email-and-password page. Only dev lists it, and
+ * only for accounts an administrator made: it is how one person tests as two,
+ * on a simulator with no Apple ID (decision 64). It rides the same sheet and
+ * the same code exchange as Apple, so nothing after the sign-in can tell.
+ */
 const COGNITO_NAME: Partial<Record<Provider, string>> = {
   apple: "SignInWithApple",
   google: "Google",
+  email: "COGNITO",
 };
 
 /**
@@ -65,7 +73,10 @@ export const providersFor = (): Provider[] =>
  * first on iOS where Apple requires it to be.
  */
 export function providersFrom(config: ApiConfig | null): Provider[] {
-  if (config === null) return providersFor();
+  // Offline, the platform's list stands in, but never the test way in: it
+  // exists in one environment only, so it is offered when the server says so
+  // and not on a guess.
+  if (config === null) return providersFor().filter((p) => p !== "email");
   return providersFor().filter((p) => {
     const name = COGNITO_NAME[p];
     return name !== undefined && config.providers.includes(name);

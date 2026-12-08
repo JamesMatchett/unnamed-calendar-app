@@ -662,8 +662,11 @@ Needed for external TestFlight testers, Beta App Review or the store.
 - [ ] **Malformed or oversized bodies** are an uncaught 500 and wedge the phone's queue;
       calendar bodies are not type- or length-checked.
 - [ ] **404 bodies reveal whether a calendar exists**; the only throttle is 50 per second.
-- [ ] **A second account on the same phone inherits the first one's local data.** Sign-out
-      keeps the database. The checklist step below will fail until this is built.
+- [x] **A second account on the same phone inherits the first one's local data.** Fixed
+      8 December (decision 64): a different account signing in starts clean, the same one
+      signing back in keeps everything. Sign-out still keeps the database. Not covered: a
+      reinstall that still holds the first account's session in the Keychain and syncs
+      before a different account signs in.
 - [ ] **The change log expires after 90 days** and the phone skips a 410 silently, so a
       fresh phone can get a partial calendar.
 - [ ] **No minimum-version check or kill switch**; TestFlight builds expire after 90 days.
@@ -774,11 +777,27 @@ exercise the API without an Apple ID: `admin-create-user`, `admin-set-user-passw
 `admin-initiate-auth`, then curl with the ID token. The Pre Token Generation trigger mints
 a `uid` for the test user like any other; delete the user afterwards.
 
+To be a second person **in the app**, use the other thing: `tools/create-test-user.sh
+<email>` makes an account in dev's pool (it asks for the password), and the app's "Sign in
+as a test user" button signs it in on a simulator. Dev only (`password_sign_in_enabled`,
+decision 64).
+
 Staging and prod still need: an account each, `bootstrap/`, the account id in `backend.tf`
 and `terraform.tfvars`, the repository variables and GitHub Environments.
 
 ### Done since
 
+- **A second test user** (8 December, the owner's notes on build 9; decision 64). Dev's
+  pool takes an email and password for accounts an administrator made, and only for
+  those: nobody can sign themselves up. The app shows "Sign in as a test user" on the
+  sign-in screen when the server lists that way in, which is dev only, and not at all
+  when the server cannot be reached. `tools/create-test-user.sh <email>` makes the
+  account. A different account signing in on a phone now starts clean; before, it was
+  handed the last account's calendars, friends and unsent changes. What the last person
+  had not sent is lost. Checked on the phone data harness: four cases, two of which
+  fail without the change. **Not seen:** the sign-in itself, on anything. It needs the
+  pool change deployed, which happens on merge, and then an account made with the
+  script. The script has not been run. Not in build 9.
 - **Choose a map app on iOS** (8 December, the owner's notes on build 9; decision 63).
   Settings has a "Maps" choice on an iPhone: Apple Maps, Google Maps or Waze. A place
   on an event, and "Look up in Maps" when choosing a place, open in the one chosen.

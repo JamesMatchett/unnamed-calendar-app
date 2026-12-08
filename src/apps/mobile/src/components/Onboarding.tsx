@@ -260,7 +260,9 @@ const BUTTONS: Record<
 > = {
   apple: { label: "Sign in with Apple", icon: "logo-apple" },
   google: { label: "Sign in with Google", icon: "logo-google" },
-  email: { label: "Sign in with email", icon: "mail-outline" },
+  // Not "with email": nobody can make themselves one of these. It is an
+  // account an administrator made, offered only where the server lists it.
+  email: { label: "Sign in as a test user", icon: "flask-outline" },
 };
 
 function SignIn({

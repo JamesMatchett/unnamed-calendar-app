@@ -53,6 +53,29 @@ variable "test_client_enabled" {
   default     = false
 }
 
+variable "password_sign_in_enabled" {
+  description = <<-EOT
+    Lets the app's own client sign in a pool user by email and password, on the
+    pool's own sign-in page, and stops anybody creating such a user but an
+    administrator.
+
+    It exists so that one person can be two: the owner signed in with Apple on
+    a phone and a second, admin-made account on a simulator, to see an invite
+    leave one and arrive at the other. A simulator has no Apple ID, and the
+    test client above cannot help because its tokens come from the AWS CLI and
+    not from the app.
+
+    This is the exception to "no passwords" (§3.2, §8.6), not the end of it: the
+    only passwords are ones an administrator set through IAM, and the pool will
+    not let anyone sign themselves up. A first sign-in through Apple or Google
+    still makes its own profile; that is not self-registration.
+
+    Defaults false. Dev only, never anywhere with a real user in it.
+  EOT
+  type        = bool
+  default     = false
+}
+
 variable "bundle_dir" {
   description = <<-EOT
     The built Lambda bundle, the same artifact modules/api ships. One zip, two

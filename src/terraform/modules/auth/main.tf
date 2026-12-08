@@ -49,6 +49,16 @@ resource "aws_cognito_user_pool" "main" {
     temporary_password_validity_days = 1
   }
 
+  # Only an administrator may make a pool user wherever a password can sign one
+  # in (var.password_sign_in_enabled). Without this the SignUp API is open, and
+  # the sign-in page that setting turns on would carry a "Sign up" link: a way
+  # for anybody to give themselves an account with a password. People arriving
+  # through Apple or Google are not affected; their profile is made by the
+  # sign-in itself. False is Cognito's default, so elsewhere nothing changes.
+  admin_create_user_config {
+    allow_admin_create_user_only = var.password_sign_in_enabled
+  }
+
   # No schema block. `name` and `email` are standard attributes and already
   # exist; declaring one here would add nothing and a schema change can force
   # the pool to be replaced. Custom attributes are avoided entirely (§3.2):
@@ -146,9 +156,11 @@ resource "aws_cognito_user_pool_client" "app" {
   callback_urls = var.callback_urls
   logout_urls   = var.callback_urls
 
-  # COGNITO is absent on purpose: there are no passwords, so there is no
-  # in-pool sign-in to offer. Until a provider is configured this list is empty
-  # and the hosted flow has nothing to show, which is the honest state of it.
+  # COGNITO, the pool's own email-and-password page, is absent unless
+  # var.password_sign_in_enabled asks for it: there are no passwords in v1, so
+  # there is no in-pool sign-in to offer. Until a provider is configured this
+  # list is empty and the hosted flow has nothing to show, which is the honest
+  # state of it.
   supported_identity_providers = local.providers_configured
 
   depends_on = [
@@ -339,6 +351,7 @@ locals {
   providers_configured = compact([
     var.apple_enabled ? "SignInWithApple" : "",
     var.google_enabled ? "Google" : "",
+    var.password_sign_in_enabled ? "COGNITO" : "",
   ])
 
   # Non-secret configuration, read from Parameter Store so that CI and a laptop

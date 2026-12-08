@@ -56,6 +56,12 @@ variable "test_client_enabled" {
   default     = false
 }
 
+variable "password_sign_in_enabled" {
+  description = "Email-and-password sign-in for admin-made test accounts. See modules/auth."
+  type        = bool
+  default     = false
+}
+
 variable "commit" {
   description = <<-EOT
     The commit the Lambda bundle was built from, reported by /v1/health. Set by CI
