@@ -17,6 +17,7 @@ import { DayBoard } from "@/components/DayBoard";
 import { InvitePeopleDialog } from "@/components/InvitePeopleDialog";
 import { DayPresenceNote } from "@/components/DayPresenceNote";
 import { EventRow } from "@/components/EventRow";
+import { FloatingAddButton } from "@/components/FloatingAddButton";
 import { AvatarStack, Card, EmptyState, Muted } from "@/components/ui";
 import type { CalendarRow } from "@/db/repo";
 import { OWN_PLANS_ID } from "@/db/seed";
@@ -31,7 +32,7 @@ import {
 } from "@/db/repo";
 import { dayKey, formatDateRange, formatDayShort } from "@/lib/format";
 import { useQuery } from "@/lib/useQuery";
-import { radius, space, type, useTheme } from "@/theme";
+import { space, type, useTheme } from "@/theme";
 
 /**
  * The calendar screen: name, description, date range, a day selector, the member
@@ -383,31 +384,7 @@ export default function CalendarScreen() {
       />
 
       {canAdd ? (
-        <Pressable
-          onPress={() => router.push(addEventHref(calendarId))}
-          accessibilityRole="button"
-          accessibilityLabel="Add an event"
-          style={{
-            position: "absolute",
-            right: space.lg,
-            bottom: space.xl,
-            flexDirection: "row",
-            alignItems: "center",
-            gap: space.sm,
-            paddingHorizontal: space.xl,
-            paddingVertical: space.md,
-            borderRadius: radius.pill,
-            backgroundColor: t.color.accentFill,
-            shadowColor: "#000",
-            shadowOpacity: 0.18,
-            shadowRadius: 12,
-            shadowOffset: { width: 0, height: 4 },
-            elevation: 4,
-          }}
-        >
-          <Ionicons name="add" size={19} color={t.color.onAccent} />
-          <Text style={{ ...type.label, color: t.color.onAccent }}>Add</Text>
-        </Pressable>
+        <FloatingAddButton onPress={() => router.push(addEventHref(calendarId))} />
       ) : null}
     </>
   );

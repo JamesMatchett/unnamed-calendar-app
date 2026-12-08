@@ -3,6 +3,7 @@ import { useRouter } from "expo-router";
 import { useState } from "react";
 import { Modal, Pressable, ScrollView, Text, View } from "react-native";
 
+import { FloatingAddButton } from "@/components/FloatingAddButton";
 import { PrimaryButton, Segmented } from "@/components/form";
 import { Muted } from "@/components/ui";
 import { invitableCaption, listCalendarsICanPostTo, listInvitablePeople } from "@/db/repo";
@@ -90,31 +91,7 @@ export function AddEventButton() {
 
   return (
     <>
-      <Pressable
-        onPress={() => setPicking(true)}
-        accessibilityRole="button"
-        accessibilityLabel="Add an event"
-        style={{
-          position: "absolute",
-          right: space.lg,
-          bottom: space.xl,
-          flexDirection: "row",
-          alignItems: "center",
-          gap: space.sm,
-          paddingHorizontal: space.xl,
-          paddingVertical: space.md,
-          borderRadius: radius.pill,
-          backgroundColor: t.color.accentFill,
-          shadowColor: "#000",
-          shadowOpacity: 0.18,
-          shadowRadius: 12,
-          shadowOffset: { width: 0, height: 4 },
-          elevation: 4,
-        }}
-      >
-        <Ionicons name="add" size={19} color={t.color.onAccent} />
-        <Text style={{ ...type.label, color: t.color.onAccent }}>Add</Text>
-      </Pressable>
+      <FloatingAddButton onPress={() => setPicking(true)} />
 
       <Modal visible={picking} transparent animationType="slide" onRequestClose={close}>
         {/* A sheet, not a full screen: this is one or two taps, and covering

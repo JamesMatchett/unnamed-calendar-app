@@ -92,6 +92,47 @@ test("'at' introducing a time is not a location", () => {
   assert.equal(r.title, "Standup");
 });
 
+test("a time half typed after 'at' is not a place", () => {
+  // The form parses on every keystroke, so each of these is on screen for a
+  // moment on the way to "at 7pm", "at 7:30" or "at 12 am".
+  for (const partial of ["7", "7p", "12p", "7:", "7:3", "7.3", "12 a"]) {
+    assert.equal(parse(`Dinner at ${partial}`).location, null, partial);
+  }
+  assert.equal(parse("Dinner at 7pm").time, "19:00");
+});
+
+test("a place that starts with a number is still a place", () => {
+  assert.equal(parse("Gig at 93 Feet East").location, "93 Feet East");
+  assert.equal(parse("Football at 5 a side pitch").location, "5 a side pitch");
+});
+
+test("a place is found after a time as well as before one", () => {
+  for (const text of ["Dinner at 7pm at The Crown", "Dinner at The Crown at 7pm"]) {
+    const r = parse(text);
+    assert.deepEqual(
+      { title: r.title, time: r.time, location: r.location },
+      { title: "Dinner", time: "19:00", location: "The Crown" },
+      text,
+    );
+  }
+  assert.equal(parse("Jockstrap 7:30pm @ EartH").location, "EartH");
+  // A time with nothing after it is still no place.
+  assert.equal(parse("Standup at 9:30").location, null);
+});
+
+test("digits run together are not a time unless am or pm says so", () => {
+  const club = parse("Gig at 100 Club");
+  assert.deepEqual(
+    { title: club.title, time: club.time, location: club.location },
+    { title: "Gig", time: null, location: "100 Club" },
+  );
+  const film = parse("Blade Runner 2049");
+  assert.deepEqual({ title: film.title, time: film.time }, { title: "Blade Runner 2049", time: null });
+  assert.equal(parse("Drinks 730pm").time, "19:30");
+  assert.equal(parse("Drinks 19:30").time, "19:30");
+  assert.equal(parse("Brunch 10.30").time, "10:30");
+});
+
 test("titles come back tidy, not full of holes", () => {
   assert.equal(parse("drinks at The Crown Thursday 8pm").title, "Drinks");
   assert.equal(parse("Tram 28 and the viewpoints").title, "Tram 28 and the viewpoints");

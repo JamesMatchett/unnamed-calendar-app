@@ -91,7 +91,9 @@ export default function NewEventScreen() {
   /**
    * `on` and `at` prefill the form. They come from the catch-up finder, which
    * has already worked out a time that suits two people: dropping them here and
-   * making the person type it again would throw away the only hard part.
+   * making the person type it again would throw away the only hard part. A day
+   * opened on a calendar sends `on` alone: the day is settled and the time is
+   * still to be said.
    */
   const { calendarId, on, at, with: withName, invite, guests } = useLocalSearchParams<{
     calendarId: string;
@@ -139,7 +141,7 @@ export default function NewEventScreen() {
    * and the picker still allows any date for the odd thing that genuinely sits
    * outside.
    */
-  const [date, setDate] = useState(() => {
+  const [defaultDate] = useState(() => {
     if (on) return on;
     const today = isoDate(new Date());
     if (calendar?.mode !== "bounded") return today;
@@ -148,6 +150,7 @@ export default function NewEventScreen() {
     if (!first || !last) return today;
     return today < first ? first : today > last ? last : today;
   });
+  const [date, setDate] = useState(defaultDate);
   const [time, setTime] = useState<string | null>(at ?? null);
   const [precision, setPrecision] = useState<Precision>("datetime");
   const [location, setLocation] = useState("");
@@ -215,13 +218,15 @@ export default function NewEventScreen() {
   /**
    * The fields somebody has set by hand, which the parser then leaves alone.
    *
-   * A time arriving from the catch-up finder counts as set by hand: it was
-   * chosen on the previous screen, and a stray word in the title must not move
-   * it.
+   * A day or a time arriving from another screen counts as set by hand: it was
+   * chosen there, and a stray word in the title must not move it. Each on its
+   * own, so that somebody adding to a day they opened can still type "Dinner
+   * 7pm" and have the time read, while "Dinner tomorrow" leaves the day alone.
    */
-  const [edited, setEdited] = useState<Partial<Record<Field, boolean>>>(
-    on || at ? { date: true, time: true } : {},
-  );
+  const [edited, setEdited] = useState<Partial<Record<Field, boolean>>>({
+    ...(on ? { date: true } : {}),
+    ...(at ? { time: true } : {}),
+  });
   const setTouched = (field: Field) =>
     setEdited((current) => ({ ...current, [field]: true }));
 
@@ -229,6 +234,12 @@ export default function NewEventScreen() {
    * The parse runs on every keystroke and fills only the fields nobody has set
    * by hand, so correcting one thing never has it overwritten by the next
    * character typed.
+   *
+   * A field nobody has set follows the sentence both ways: it is filled when
+   * the sentence says something and goes back to where it started when the
+   * sentence stops saying it. Filling only, which is what this did, left
+   * "19:00" on the form after "at 7pm" had been deleted from the sentence, and
+   * left whatever a half-typed sentence had meant along the way.
    *
    * Which fields those are is tracked one at a time. A single flag for the
    * whole form looked equivalent and was not: touching ANY control, the When
@@ -244,20 +255,19 @@ export default function NewEventScreen() {
     // The name always follows the sentence unless it has been edited on its
     // own: there is nowhere else to type one.
     if (!edited.title) setTitle(parsed.title);
-    if (parsed.date && !edited.date) setDate(parsed.date);
-    if (parsed.time && !edited.time) setTime(parsed.time);
-    if (parsed.location && !edited.location) setLocation(parsed.location);
+    if (!edited.date) setDate(parsed.date ?? defaultDate);
+    if (!edited.time) setTime(parsed.time);
+    if (!edited.location) setLocation(parsed.location ?? "");
 
-    // Only when the text SAYS something about timing. "all day" and "TBC" are
-    // how people write it, and both are states the control already has, so
-    // typing them should move it rather than leaving the words stranded in the
-    // title. A null means nothing was said, which must not overwrite a choice
-    // made by hand.
+    // "all day" and "TBC" are how people write timing, and both are states the
+    // control already has, so typing them should move it rather than leaving
+    // the words stranded in the title. A choice made on the control itself is
+    // marked as set by hand and is not touched here.
     //
     // "TBC" lands on Ask, which is the same state with something to do about
     // it: writing that the time is to be confirmed and then confirming it with
     // nobody is how an event stays undated for a fortnight.
-    if (parsed.precision && !edited.precision) setPrecision(parsed.precision);
+    if (!edited.precision) setPrecision(parsed.precision ?? "datetime");
   };
 
   const startUtc = useMemo(
@@ -623,6 +633,11 @@ export default function NewEventScreen() {
             setTouched("date");
             setDate(draft.date);
             if (precision === "datetime") {
+              // Set by hand like the day beside it. Without the mark, a time
+              // chosen here was replaced by the next letter typed into a
+              // sentence that named one, and would now be emptied by the next
+              // letter typed into a sentence that named none.
+              setTouched("time");
               setTime(draft.time);
               setEndTime(draft.endTime ?? null);
             }
