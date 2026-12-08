@@ -42,6 +42,7 @@ import {
   ulid,
 } from "@calder/core";
 
+import type { MapApp } from "@/lib/maps";
 import type { Appearance } from "@/theme";
 
 import { getDb, notifyChanged } from "./client";
@@ -3771,6 +3772,28 @@ export function setAppearance(value: Appearance): void {
     "INSERT OR REPLACE INTO meta (key, value) VALUES ('pref:appearance', ?)",
     [value],
   );
+  notifyChanged();
+}
+
+/**
+ * Which map app places open in (iOS only; see MAP_APPS in lib/maps).
+ *
+ * A fact about this phone, like the appearance: the app somebody has on their
+ * phone is not necessarily the one on their tablet. No row, or a value from a
+ * build that offered something this one does not, means Apple Maps, which is
+ * what every phone did before there was a choice.
+ */
+export function getMapApp(): MapApp {
+  const row = getDb().getFirstSync<{ value: string }>(
+    "SELECT value FROM meta WHERE key = 'pref:maps'",
+  );
+  return row?.value === "google" || row?.value === "waze" ? row.value : "apple";
+}
+
+export function setMapApp(value: MapApp): void {
+  getDb().runSync("INSERT OR REPLACE INTO meta (key, value) VALUES ('pref:maps', ?)", [
+    value,
+  ]);
   notifyChanged();
 }
 
