@@ -793,9 +793,16 @@ and `terraform.tfvars`, the repository variables and GitHub Environments.
   causes, both mended: the parser read a half-typed time ("at 7", "at 7p", "at 7:3") as
   a place, and the form set Where from the sentence but never took it back. An untouched
   Where now follows the sentence as the name does; one picked by hand is left alone.
-  **Noticed and left**, all on main already: "at 7pm at The Crown" finds no place (the
-  other order works); "Gig at 100 Club" reads as 01:00; and a time, once read from the
-  sentence, stays after the words are deleted (the same fault Where had).
+  Three more, found while trying that, fixed on the owner's word. "Dinner at 7pm at The
+  Crown" found no place (the other order worked): an "at" that belonged to a time ended
+  the search for a place instead of moving it on. "Gig at 100 Club" read as 01:00:
+  digits run together are now a time only when am or pm says so ("730pm" yes, "100" and
+  "2049" no). And the day, the time and At a time / All day / Poll, once read from the
+  sentence, stayed after the words were deleted: any of them nobody has set by hand now
+  follows the sentence both ways, as the name and Where do. **A behaviour change that
+  comes with it:** "Set time" in the When dialog now marks the time as set by hand, as it
+  already did the day, so a sentence that names a time no longer replaces one chosen
+  there. Before, the next letter typed did replace it.
 - **Activity is made from sync** (7 December, decision 62; Architecture §7.5). The bell
   had nothing to count on a real phone because the server writes no Activity items. The
   owner chose the phone-only first step and this list: somebody else adds an event to a

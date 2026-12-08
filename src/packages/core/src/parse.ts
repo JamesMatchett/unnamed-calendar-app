@@ -123,16 +123,19 @@ function matchTime(text: string, consumed: Match[]): string | null {
   // "8pm", "8.30pm", "8:30 pm", "at 7", "19:45". The optional "at" is consumed
   // with the time so it does not survive into the title.
   const re =
-    /\b(?:at\s+)?(\d{1,2})(?::|\.)?(\d{2})?\s*(am|pm)?\b(?!\s*(?:st|nd|rd|th|\/|-))/gi;
+    /\b(?:at\s+)?(\d{1,2})([:.])?(\d{2})?\s*(am|pm)?\b(?!\s*(?:st|nd|rd|th|\/|-))/gi;
 
   for (const m of text.matchAll(re)) {
     const hour = Number(m[1]);
-    const minute = m[2] ? Number(m[2]) : 0;
-    const meridiem = m[3]?.toLowerCase();
+    const separated = m[2] !== undefined && m[3] !== undefined;
+    const minute = m[3] ? Number(m[3]) : 0;
+    const meridiem = m[4]?.toLowerCase();
 
     // A bare number with no am/pm and no colon is far more likely to be part of
-    // the title ("5 a side", "Studio 54") than a time.
-    if (!meridiem && !m[2]) continue;
+    // the title ("5 a side", "Studio 54") than a time. The same goes for three
+    // or four digits run together: "100 Club" was read as one o'clock and
+    // "Blade Runner 2049" as 20:49. "730pm" is still a time, because it says so.
+    if (!meridiem && !separated) continue;
     if (hour > 23 || minute > 59) continue;
     if (meridiem && hour > 12) continue;
 
@@ -220,13 +223,22 @@ function matchLocation(text: string, consumed: Match[]): string | null {
   // Thursday" does not swallow the day.
   // `\b` cannot precede "@": a space and an "@" are both non-word characters, so
   // there is no boundary between them. The alternation anchors each separately.
-  const re = /(?:\bat\b|@)\s+(.+?)(?=\s+(?:on|tomorrow|today|tonight|next|\d)|$)/i;
-  const m = re.exec(text);
-  if (!m) return null;
+  const re = /(?:\bat\b|@)\s+(.+?)(?=\s+(?:on|tomorrow|today|tonight|next|\d)|$)/gi;
 
-  // Skip when the "at" was part of a time ("at 8pm"), which is already consumed.
+  // An "at" that was part of a time ("at 8pm") is already consumed and is not a
+  // place. It used to end the search, so "Dinner at 7pm at The Crown" found
+  // nowhere while "Dinner at The Crown at 7pm" found the pub. Look again from
+  // the end of whatever claimed it.
+  let m = re.exec(text);
+  while (m) {
+    const at = m.index;
+    const claimedBy = consumed.find((c) => at >= c.start && at < c.end);
+    if (!claimedBy) break;
+    re.lastIndex = claimedBy.end;
+    m = re.exec(text);
+  }
+  if (!m) return null;
   const start = m.index;
-  if (consumed.some((c) => start >= c.start && start < c.end)) return null;
 
   const value = (m[1] ?? "").trim();
   if (value.length === 0) return null;
