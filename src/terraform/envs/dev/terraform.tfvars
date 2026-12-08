@@ -15,6 +15,13 @@ deletion_protection = false
 # See modules/auth/variables.tf.
 test_client_enabled = true
 
+# A second person for the owner to be, on a simulator, where there is no Apple
+# ID to sign in with: an account an administrator makes, signed in by email and
+# password on the pool's own page. Nobody can make one for themselves. The app
+# shows its button only because /v1/config then lists COGNITO. Dev only.
+# See modules/auth/variables.tf and tools/create-test-user.sh.
+password_sign_in_enabled = true
+
 # Apple is configured in dev. This says the provider should EXIST; its Services
 # ID, Team ID and Key ID are read from /calder/dev/public/auth/apple/* in SSM,
 # and the .p8 is passed at apply time only when the provider is being created.

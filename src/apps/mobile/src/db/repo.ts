@@ -4161,13 +4161,22 @@ export function deleteCalendar(calendarId: string): void {
  * under the placeholder is re-keyed, the id is kept in meta so the next open
  * starts as this person, and the live binding in seed.ts follows, so the rest
  * of the app notices nothing except that "You" now matches what the server
- * echoes back. A second account signing in on the same phone re-keys the same
- * way, which hands the first account's local rows to the second; acceptable
- * while this is a development build, and worth a sign-out that clears the
- * database before it is anything else.
+ * echoes back.
+ *
+ * A DIFFERENT account signing in on the same phone starts clean. It used to
+ * re-key the same way, which handed the first account's calendars, friends and
+ * unsent changes to the second: wrong on a shared phone, and it made testing
+ * as two people on one simulator show the first person's data as the second's.
+ * "Different" is judged against the account the phone last belonged to (meta's
+ * user_id), not against the placeholder, so the first sign-in on a fresh
+ * install still keeps what was made before it.
  */
 export function adoptServerIdentity(userId: string): void {
   const db = getDb();
+  const last = db.getFirstSync<{ value: string }>(
+    "SELECT value FROM meta WHERE key = 'user_id'",
+  )?.value;
+  if (last !== undefined && last !== userId) forgetAccount(db);
   // Before the first sync of this sign-in, so the create that goes out names
   // the calendar this account already has rather than a second one. And
   // before the user re-key below: a derived own-plans id contains a user id,
@@ -4186,6 +4195,47 @@ export function adoptServerIdentity(userId: string): void {
   }
   db.runSync("INSERT OR REPLACE INTO meta (key, value) VALUES ('user_id', ?)", [userId]);
   notifyChanged();
+}
+
+/**
+ * Take one account's data off this phone, because another is signing in.
+ *
+ * Everything the account owned goes: its calendars and what is in them, its
+ * friends and invites, the names it knew, and above all its queue, since a
+ * change the last person had not sent must never go out under this person's
+ * token. Anything in that queue is lost; the server never had it.
+ *
+ * What stays is what belongs to the phone: how it looks, which map app it
+ * opens, its notification choices. The phone-calendar settings go with the
+ * account, because they name one of its calendars and because whether this
+ * person's plans are copied to the phone is theirs to decide. Copies already
+ * made there keep their 'out' links, as in clearAllData, so the next export
+ * tidies them away.
+ *
+ * Own plans is not remade here. adoptServerIdentity goes on to give this
+ * account the one its id derives, exactly as on a fresh install.
+ */
+function forgetAccount(db: ReturnType<typeof getDb>): void {
+  db.withTransactionSync(() => {
+    for (const table of [
+      "availability", "rsvps", "slot_votes", "event_slots", "suggestions",
+      "event_invites", "events", "members", "calendars", "notifications",
+      "pending_invites", "friends", "sent_invites", "invite_links",
+      "join_requests", "directory", "mutation_queue",
+    ]) {
+      db.runSync(`DELETE FROM ${table}`);
+    }
+    db.runSync("DELETE FROM device_links WHERE direction = 'in'");
+    for (const key of [
+      "own_plans_id", "sync:last", "last_sync_at", "friends_on_server",
+      "profile:avatar", "profile:default_grants", "pref:open_invites",
+      "sync:prefs", "identity_set",
+    ]) {
+      db.runSync("DELETE FROM meta WHERE key = ?", [key]);
+    }
+    db.runSync("DELETE FROM meta WHERE key LIKE 'activity:arriving:%'");
+    db.runSync("INSERT OR REPLACE INTO meta (key, value) VALUES ('fixtures', '0')");
+  });
 }
 
 export function setAuthProvider(provider: string): void {

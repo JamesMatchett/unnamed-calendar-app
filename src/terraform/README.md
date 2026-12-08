@@ -242,6 +242,19 @@ the same; that is the whole point of the mapping, since a second ULID would
 orphan every key built on the first and look to the user like an emptied
 account.
 
+That client mints a token for curl. To be a second person in the app itself, on a simulator
+with no Apple ID, `dev` also sets `password_sign_in_enabled = true`: the app's own client
+then accepts a pool user's email and password on the pool's sign-in page, and the pool takes
+new users from an administrator only, so nobody can make one for themselves. From the
+repository root:
+
+```sh
+tools/create-test-user.sh someone+test@example.com   # asks for the password
+```
+
+Then choose "Sign in as a test user" in the app, which appears wherever `/v1/config` lists
+`COGNITO`. Dev only, never anywhere with a real user in it (decision 64).
+
 If a sign-in fails outright rather than returning a token, read the trigger's
 log group — the function throws rather than issuing a token without the claim.
 A session whose token cannot identify its own user is an app that appears to
