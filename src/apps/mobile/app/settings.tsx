@@ -3,7 +3,7 @@ import { NOTIFY_GROUPS } from "@calder/core";
 import { Ionicons } from "@expo/vector-icons";
 import { Stack, useRouter } from "expo-router";
 import { useEffect, useState } from "react";
-import { Alert, ScrollView, Text, View } from "react-native";
+import { Alert, Platform, ScrollView, Text, View } from "react-native";
 
 import { RowButton, Segmented, ToggleRow } from "@/components/form";
 import { Group, Muted } from "@/components/ui";
@@ -14,6 +14,7 @@ import {
   examplesLoaded,
   getAppearance,
   getAuthProvider,
+  getMapApp,
   getNotifyPrefs,
   getBoolPref,
   loadExampleData,
@@ -21,6 +22,7 @@ import {
   replayOnboarding,
   setAppearance,
   setBoolPref,
+  setMapApp,
   setOpenInvites,
 } from "@/db/repo";
 import { health, me, profile } from "@/lib/api";
@@ -28,6 +30,7 @@ import { providerLabel } from "@/lib/auth";
 import { getIdToken } from "@/lib/auth";
 import { loadSession } from "@/lib/session";
 import { buildLabel, sendFeedback } from "@/lib/feedback";
+import { MAP_APPS } from "@/lib/maps";
 import { useQuery } from "@/lib/useQuery";
 import type { Appearance } from "@/theme";
 import { APPEARANCES, radius, space, type, useTheme } from "@/theme";
@@ -56,6 +59,7 @@ export default function SettingsScreen() {
   const examples = useQuery("examples", () => examplesLoaded());
   const provider = useQuery("auth:provider", () => getAuthProvider());
   const notify = useQuery("notify:prefs", () => getNotifyPrefs());
+  const mapApp = useQuery("pref:maps", () => getMapApp());
   const anyoneMayInvite = useQuery("pref:open_invites", () => openInvites());
   const [server, setServer] = useState<string>(ENVIRONMENT);
   const [account, setAccount] = useState<string>("Tap to check");
@@ -144,6 +148,26 @@ export default function SettingsScreen() {
             onChange={(next) => setBoolPref("countdown", next)}
           />
         </View>
+
+        {/* iOS only: Android asks which app itself, the first time a place
+            is opened, and remembers the answer. */}
+        {Platform.OS === "ios" ? (
+          <View style={{ gap: space.sm }}>
+            <Text style={{ ...type.label, color: t.color.textMuted }}>
+              Maps
+            </Text>
+            <Segmented
+              value={mapApp}
+              onChange={(v) => setMapApp(v)}
+              options={MAP_APPS}
+            />
+            <Muted>
+              {mapApp === "apple"
+                ? "Places open in Apple Maps."
+                : `Places open in ${mapApp === "google" ? "Google Maps" : "Waze"}, or on its website if the app is not on this phone.`}
+            </Muted>
+          </View>
+        ) : null}
 
         {/* Worded for both sides of the change that makes invites friends
             only (decision 54): until it lands anybody can invite anybody, so

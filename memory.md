@@ -779,6 +779,16 @@ and `terraform.tfvars`, the repository variables and GitHub Environments.
 
 ### Done since
 
+- **Choose a map app on iOS** (8 December, the owner's notes on build 9; decision 63).
+  Settings has a "Maps" choice on an iPhone: Apple Maps, Google Maps or Waze. A place
+  on an event, and "Look up in Maps" when choosing a place, open in the one chosen.
+  Google Maps and Waze are opened by their web links, which iOS hands to the app when
+  it is on the phone and to the browser when it is not, so nothing is declared in the
+  build. Kept on the phone, like the appearance; Apple Maps until somebody chooses.
+  Seen on a simulator with neither app installed: each choice sticks, Google's opened
+  Google in Safari, Waze's opened waze.com, Apple's still opened Maps. **Not seen:** a
+  phone with Google Maps or Waze installed, which is the case that matters. Not in
+  build 9.
 - **Add from a day** (7 December, the owner's note after build 8 was started). A day
   opened on a calendar has the same "+ Add" button, bottom right, as the agenda and the
   calendar's own screen, for whoever may add to that calendar. It opens the form with
