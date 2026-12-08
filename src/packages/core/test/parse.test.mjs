@@ -92,6 +92,20 @@ test("'at' introducing a time is not a location", () => {
   assert.equal(r.title, "Standup");
 });
 
+test("a time half typed after 'at' is not a place", () => {
+  // The form parses on every keystroke, so each of these is on screen for a
+  // moment on the way to "at 7pm", "at 7:30" or "at 12 am".
+  for (const partial of ["7", "7p", "12p", "7:", "7:3", "7.3", "12 a"]) {
+    assert.equal(parse(`Dinner at ${partial}`).location, null, partial);
+  }
+  assert.equal(parse("Dinner at 7pm").time, "19:00");
+});
+
+test("a place that starts with a number is still a place", () => {
+  assert.equal(parse("Gig at 93 Feet East").location, "93 Feet East");
+  assert.equal(parse("Football at 5 a side pitch").location, "5 a side pitch");
+});
+
 test("titles come back tidy, not full of holes", () => {
   assert.equal(parse("drinks at The Crown Thursday 8pm").title, "Drinks");
   assert.equal(parse("Tram 28 and the viewpoints").title, "Tram 28 and the viewpoints");

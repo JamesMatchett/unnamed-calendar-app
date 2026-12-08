@@ -253,6 +253,14 @@ function matchLocation(text: string, consumed: Match[]): string | null {
     .replace(/[,;]\s*$/, "");
   if (trimmed.length === 0) return null;
 
+  // A time that is still being typed is not a place. The form parses on every
+  // keystroke, and on the way to "at 7pm" the text passes through "at 7" and
+  // "at 7p", neither of which the time matcher takes: without this, Where
+  // showed "7" and then "7p" until the last letter landed. Only a value that
+  // is nothing but the start of a time is refused, so "at 93 Feet East"
+  // and "at 5 a side pitch" are still places.
+  if (/^\d{1,2}(?:[:.]\d{0,2})?\s*(?:[ap]m?)?$/i.test(trimmed)) return null;
+
   consumed.push({ start, end: valueStart + trimmed.length });
   return trimmed;
 }

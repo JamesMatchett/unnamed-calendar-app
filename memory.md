@@ -788,10 +788,14 @@ and `terraform.tfvars`, the repository variables and GitHub Environments.
   over both, so nothing changes for it. The empty day's "Add an event" button, which
   was drawn with nothing to do and so never showed, now does the same. The three Add
   pills are one component, `FloatingAddButton`. Not on the sideways hour view. Seen on
-  a signed-out simulator with the example data. Not in build 8. **Noticed and left:**
-  typing "at 7pm" into the title leaves "7p" in Where, because the place is set from the
-  sentence as it is typed and never taken back; that is on main already and happens on
-  every route into the form.
+  a signed-out simulator with the example data. Not in build 8. **Fixed with it:**
+  typing "at 7pm" into the title left "7p" in Where on every route into the form. Two
+  causes, both mended: the parser read a half-typed time ("at 7", "at 7p", "at 7:3") as
+  a place, and the form set Where from the sentence but never took it back. An untouched
+  Where now follows the sentence as the name does; one picked by hand is left alone.
+  **Noticed and left**, all on main already: "at 7pm at The Crown" finds no place (the
+  other order works); "Gig at 100 Club" reads as 01:00; and a time, once read from the
+  sentence, stays after the words are deleted (the same fault Where had).
 - **Activity is made from sync** (7 December, decision 62; Architecture §7.5). The bell
   had nothing to count on a real phone because the server writes no Activity items. The
   owner chose the phone-only first step and this list: somebody else adds an event to a

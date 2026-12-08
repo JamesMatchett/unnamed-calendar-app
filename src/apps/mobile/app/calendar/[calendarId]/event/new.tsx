@@ -250,7 +250,11 @@ export default function NewEventScreen() {
     if (!edited.title) setTitle(parsed.title);
     if (parsed.date && !edited.date) setDate(parsed.date);
     if (parsed.time && !edited.time) setTime(parsed.time);
-    if (parsed.location && !edited.location) setLocation(parsed.location);
+    // The place follows the sentence the way the name does, so taking "at The
+    // Crown" back out of the sentence takes it out of Where too. Setting it
+    // only when the parse found one left whatever a half-typed sentence had
+    // read as a place sitting there after the sentence stopped saying it.
+    if (!edited.location) setLocation(parsed.location ?? "");
 
     // Only when the text SAYS something about timing. "all day" and "TBC" are
     // how people write it, and both are states the control already has, so
